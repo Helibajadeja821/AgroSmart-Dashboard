@@ -1,5 +1,17 @@
 # AgroSmart
 
+## Project Information
+
+- Project Name: IoT Based Smart Irrigation System
+- Type: Diploma ICT Minor Project
+- College: Government Polytechnic Gandhinagar
+- Department: Information & Communication Technology (ICT)
+- Project Team: Pal Patel; Tushar Sagar; Heliba Jadeja
+- Dashboard Development: Heliba Jadeja
+- Current Status: Online Software Demo; Real ESP32 Integration Pending
+
+The status text should be updated once real ESP32 integration is completed.
+
 Cheap, local-first smart irrigation: an ESP32 polls a FastAPI + SQLite server, and the browser reads the same API through a static site.
 
 ```text

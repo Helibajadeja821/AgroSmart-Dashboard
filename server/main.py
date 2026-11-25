@@ -76,7 +76,8 @@ def current_status():
         if last and last[1]: runtime += max(0,r[0]-last[0])
         last=(r[0],r[1])
     if last and last[1]: runtime += max(0,time.time()-last[0])
-    c.close(); return {"latest":LIVE["reading"],"online":bool(LIVE["last_seen"] and age<20),"last_seen_age_s":round(age,1) if age is not None else None,"mode":LIVE["mode"],"pump_on":LIVE["pump_on"],"pending":LIVE["pending"],"reason":LIVE["reason"],"rssi":LIVE["rssi"],"uptime_s":LIVE["uptime_s"],"fw":LIVE["fw"],"fault":LIVE["fault"],"unread_alerts":unread,"pump_runtime_today_s":round(runtime)}
+    ever_connected=bool(LIVE["last_seen"] or c.execute("SELECT 1 FROM readings LIMIT 1").fetchone())
+    c.close(); return {"latest":LIVE["reading"],"online":bool(LIVE["last_seen"] and age<20),"ever_connected":ever_connected,"last_seen_age_s":round(age,1) if age is not None else None,"mode":LIVE["mode"],"pump_on":LIVE["pump_on"],"pending":LIVE["pending"],"reason":LIVE["reason"],"rssi":LIVE["rssi"],"uptime_s":LIVE["uptime_s"],"fw":LIVE["fw"],"fault":LIVE["fault"],"unread_alerts":unread,"pump_runtime_today_s":round(runtime)}
 
 class Login(BaseModel): password: str
 class Control(BaseModel): mode: Literal["auto","manual"]; pump: Optional[bool]=None; minutes: int=Field(default=10,ge=1,le=30)

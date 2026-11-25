@@ -1,1 +1,1 @@
-{"name":"AgroSmart","short_name":"AgroSmart","start_url":"/","display":"standalone","theme_color":"#176b43","background_color":"#f5f7f0","icons":[]}
+{"name":"AgroSmart","short_name":"AgroSmart","description":"Smart irrigation, made simple.","start_url":"/","display":"standalone","theme_color":"#0B3D2E","background_color":"#F5FAF7","icons":[{"src":"/assets/logo-mark.svg","type":"image/svg+xml","sizes":"any","purpose":"any maskable"}]}
