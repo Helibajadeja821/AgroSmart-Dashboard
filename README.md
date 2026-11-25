@@ -1,43 +1,50 @@
-# AgroSmart Dashboard
+# AgroSmart
 
-AgroSmart is a React/Vite dashboard with a Flask API and SQLite demo data store.
+Cheap, local-first smart irrigation: an ESP32 polls a FastAPI + SQLite server, and the browser reads the same API through a static site.
 
-## Local development
-
-### Backend
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r backend/requirements.txt
-python backend/app.py
+```text
+ESP32 sensors/relay ──poll──> FastAPI ──> SQLite
+                         ▲       ▲
+                 Vercel static UI ── same-origin /api proxy
 ```
 
-The API runs on `http://127.0.0.1:5000`.
+## Run locally
 
-### Frontend
-
-Install Node.js 20 or newer, then run:
-
-```powershell
-npm ci
-npm run dev
+```bash
+cd server
+python -m pip install -r requirements.txt
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-Copy `.env.example` to `.env.local` if the API uses a non-default URL.
+Open `http://localhost:8000` and log in with `ADMIN_PASSWORD` (default `admin123`). Set `ADMIN_PASSWORD`, `SESSION_SECRET`, `DEVICE_TOKEN`, and optionally `TZ=Asia/Kolkata` before production. Change all three defaults.
 
-## Render deployment
+For Vercel, the server must have a publicly reachable URL. For a home/local server without one, expose it with a free tunnel such as Cloudflare Tunnel, then replace `SERVER_URL_PLACEHOLDER` in `vercel.json` with that URL and run `vercel --prod`. Vercel hosts only `/public`; it does not run Python.
 
-The root `render.yaml` defines two services:
+## Firmware
 
-- `agrosmart-api`: Python web service running Gunicorn and exposing `/health`.
-- `agrosmart-dashboard`: static Vite site that uses `VITE_API_BASE_URL` to reach the API.
+Edit `WIFI_SSID`, `WIFI_PASS`, `SERVER_URL`, and `DEVICE_TOKEN` at the top of `firmware/agrosmart.ino`. Use board **ESP32 Dev Module** and install the WiFi/HTTPClient/WiFiClientSecure/ArduinoJson v7/DHT sensor/Preferences/esp_task_wdt libraries. The SERVER_URL may be HTTP on a LAN or HTTPS at Vercel.
 
-In Render, create a Blueprint from this repository and review the generated service URLs. If Render assigns different URLs than the defaults in `render.yaml`, update `VITE_API_BASE_URL` on the frontend and `CORS_ORIGINS` on the API to match them.
+| Part | Pin |
+|---|---|
+| Soil sensor ADC | GPIO 35 |
+| DHT22 data | GPIO 4 (10k pull-up) |
+| Relay IN | GPIO 26 |
 
-SQLite storage on Render is ephemeral unless a persistent disk is attached. This is acceptable for the demo; use a managed database for production sensor history.
+Pump note: common ground, separate pump supply, flyback diode.
 
-## ESP32 LED proxy
+Test a device sync after login/server setup:
 
-The dashboard controls an LED connected to XIAO ESP32-S3 pin `D10` through `POST /api/led`. The ESP32 polls `GET /api/led`, so it does not need to be on the same network as Render and the device does not need a public IP. Set the backend URL in `esp32_led_server/esp32_led_server.ino` before uploading. The endpoint returns `{ "on": true|false, "pin": "D10" }`.
+```bash
+curl -X POST http://localhost:8000/api/device/sync -H "X-Device-Token: change-me" -H "Content-Type: application/json" -d "{\"soil_raw\":2400,\"soil_pct\":40,\"temp_c\":27,\"humidity\":60,\"pump_on\":false,\"mode\":\"auto\",\"rssi\":-55,\"uptime_s\":20,\"fw\":\"1.0.0\",\"fault\":null,\"reason\":\"soil is good\"}"
+```
 
-For local development, use `http://127.0.0.1:5000` in `.env` and replace it with the actual Render API service URL in the firmware for hosted operation. `.env` is intentionally ignored by Git; use `.env.example` as the template.
+Limits: commands take up to about 5 seconds because the device polls; Vercel requires a reachable server URL; browser notifications work only while the site is open.
+
+## Six-step check
+
+1. Set the four firmware config values.
+2. Set the three server secrets.
+3. Start the server and log in.
+4. Flash the ESP32 and confirm the device page is online.
+5. Confirm AUTO thresholds and a schedule.
+6. Test manual start, STOP, alert read, history and CSV download.

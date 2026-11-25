@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "SERVER_URL_PLACEHOLDER/api/:path*" },
+    { "source": "/history", "destination": "/history.html" },
+    { "source": "/schedule", "destination": "/schedule.html" },
+    { "source": "/alerts", "destination": "/alerts.html" },
+    { "source": "/device", "destination": "/device.html" },
+    { "source": "/about", "destination": "/about.html" },
+    { "source": "/login", "destination": "/login.html" }
+  ],
+  "cleanUrls": true,
+  "headers": [
+    { "source": "/assets/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }] },
+    { "source": "/(.*)", "headers": [{ "key": "X-Content-Type-Options", "value": "nosniff" }, { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }] }
+  ]
+}
