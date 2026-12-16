@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_NAME: ghcr.io/${{ github.repository }}
+      VERSION: 0.1.${{ github.run_number }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Validate Python source
+        shell: bash
+        run: python -c "import ast, pathlib; ast.parse(pathlib.Path('server/main.py').read_text(encoding='utf-8'))"
+
+      - name: Build and smoke-test production image
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+          VERSION_TAG="v${VERSION}"
+          SHA_TAG="sha-${GITHUB_SHA::12}"
+          docker build \
+            --label org.opencontainers.image.version="$VERSION" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            -t "$IMAGE_NAME:$VERSION_TAG" \
+            -t "$IMAGE_NAME:$SHA_TAG" \
+            -t "$IMAGE_NAME:latest" \
+            .
+          docker run -d --rm --name agrosmart-release-smoke \
+            -e ADMIN_PASSWORD=admin123 \
+            -p 18000:8000 \
+            "$IMAGE_NAME:$VERSION_TAG"
+          trap 'docker stop agrosmart-release-smoke >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:18000/ >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs agrosmart-release-smoke
+          exit 1
+
+      - name: Log in to GitHub Container Registry
+        shell: bash
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push immutable and current image tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+          docker push "$IMAGE_NAME:v${VERSION}"
+          docker push "$IMAGE_NAME:sha-${GITHUB_SHA::12}"
+          docker push "$IMAGE_NAME:latest"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "AgroSmart $TAG" \
+              --generate-notes \
+              --notes "Docker image: ghcr.io/${GITHUB_REPOSITORY}:$TAG"
+          fi

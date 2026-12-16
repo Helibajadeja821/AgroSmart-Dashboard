@@ -71,6 +71,28 @@ docker run -d --name agrosmart --restart unless-stopped -p 8000:8000 \
 
 For production, change the default admin password by injecting `ADMIN_PASSWORD` from your hosting platform's secret manager. Never commit secrets to the repository.
 
+## Production releases
+
+Every push to `main` runs the GitHub Actions release pipeline. It validates the Python source, builds and smoke-tests the production container, pushes it to GitHub Container Registry, and creates a GitHub Release.
+
+Release versions use `v0.1.<GitHub run number>`. Each release has immutable image tags:
+
+```text
+ghcr.io/helibajadeja821/agrosmart-dashboard:v0.1.12
+ghcr.io/helibajadeja821/agrosmart-dashboard:sha-<commit-sha>
+```
+
+Deploy a specific release for rollback with:
+
+```bash
+docker pull ghcr.io/helibajadeja821/agrosmart-dashboard:v0.1.12
+docker run -d --name agrosmart --restart unless-stopped -p 8000:8000 \
+  -v agrosmart-data:/app/data \
+  ghcr.io/helibajadeja821/agrosmart-dashboard:v0.1.12
+```
+
+The workflow runs only for `main` pushes, so feature-branch pushes do not create production releases. GitHub Actions must have package write permission enabled for the repository.
+
 For Vercel, the server must have a publicly reachable URL. For a home/local server without one, expose it with a free tunnel such as Cloudflare Tunnel, then replace `SERVER_URL_PLACEHOLDER` in `vercel.json` with that URL and run `vercel --prod`. Vercel hosts only `/public`; it does not run Python.
 
 ## Firmware
