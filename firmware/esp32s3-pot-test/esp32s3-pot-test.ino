@@ -17,7 +17,7 @@
 // Edit these values before uploading.
 const char* WIFI_SSID = "YOUR_WIFI_NAME";
 const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* SERVER_BASE_URL = "http://192.168.1.10:8000";
+const char* SERVER_BASE_URL = "https://agro-smart-dashboard.vercel.app";
 
 // XIAO ESP32-S3: A0/D0 = GPIO1 (ADC), D1 = GPIO2 (external LED output).
 const int POTENTIOMETER_PIN = 1;
