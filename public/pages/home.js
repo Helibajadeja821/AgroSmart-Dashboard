@@ -1,1 +1,54 @@
-import {api,chart,startPolling,toast} from '/assets/app.js';const q=s=>document.querySelector(s);async function load(){try{const [s,h,e,c]=await Promise.all([api('/status'),api('/history?range=1h'),api('/events'),api('/settings')]);q('#online').textContent=s.online?'Online':'Offline';q('#offline').hidden=s.online;const latest=s.latest;q('#soil').textContent=latest?Math.round(latest.moisture_pct)+'%':'—';q('#gauge').style.setProperty('--value',(latest?.moisture_pct||0)+'%');q('#soilLabel').textContent=(latest?.moisture_pct||0)<c.startBelowPct?'Dry':(latest?.moisture_pct||0)>=c.stopAbovePct?'Wet':'Good';q('#dry').textContent=c.startBelowPct;q('#wet').textContent=c.stopAbovePct;chart(q('#soilSpark'),h.points,['moisture_pct']);q('#feed').replaceChildren(...e.events.map(x=>{const p=document.createElement('p');p.textContent=new Date(x.ts*1000).toLocaleTimeString()+' · '+(x.reason||x.type);return p}))}catch(e){if(e.message!=='login')toast('Could not reach the server')}}q('#pump').onclick=async()=>{await api('/manual',{method:'POST',body:JSON.stringify({action:'pump_on',durationSec:10})});toast('Manual water queued')};q('#stop').onclick=async()=>{await api('/manual',{method:'POST',body:JSON.stringify({action:'pump_off',durationSec:1})});toast('Stop queued')};startPolling(load);
+import { api, chart, startPolling, toast } from '/assets/app.js';
+import { bleSnapshot, onBleTelemetry, resumeBle, setBlePump } from '/assets/ble.js';
+
+const q = selector => document.querySelector(selector);
+
+function renderBle(payload = {}) {
+  if (!payload.deviceId || payload.connected === false) return;
+  const moisture = Number(payload.moisturePct);
+  q('#online').textContent = 'BLE connected';
+  q('#offline').hidden = true;
+  q('#soil').textContent = Number.isFinite(moisture) ? `${Math.round(moisture)}%` : '—';
+  q('#gauge').style.setProperty('--value', `${Number.isFinite(moisture) ? moisture : 0}%`);
+  q('#soilLabel').textContent = moisture < 35 ? 'Dry' : moisture >= 60 ? 'Wet' : 'Good';
+  q('#temp').textContent = payload.tempC == null ? '—' : Number(payload.tempC).toFixed(1);
+  q('#humidity').textContent = payload.humidityPct == null ? '—' : Number(payload.humidityPct).toFixed(0);
+  q('#mode').textContent = payload.pumpOn ? 'PUMP ON' : 'BLE';
+}
+
+async function load() {
+  if (bleSnapshot()?.connected) {
+    renderBle(bleSnapshot());
+    return;
+  }
+  try {
+    const [status, history, events, settings] = await Promise.all([api('/status'), api('/history?range=1h'), api('/events'), api('/settings')]);
+    q('#online').textContent = status.online ? 'Online' : 'Offline';
+    q('#offline').hidden = status.online;
+    const latest = status.latest;
+    q('#soil').textContent = latest ? `${Math.round(latest.moisture_pct)}%` : '—';
+    q('#gauge').style.setProperty('--value', `${latest?.moisture_pct || 0}%`);
+    q('#soilLabel').textContent = (latest?.moisture_pct || 0) < settings.startBelowPct ? 'Dry' : (latest?.moisture_pct || 0) >= settings.stopAbovePct ? 'Wet' : 'Good';
+    q('#dry').textContent = settings.startBelowPct;
+    q('#wet').textContent = settings.stopAbovePct;
+    chart(q('#soilSpark'), history.points, ['moisture_pct']);
+    q('#feed').replaceChildren(...events.events.map(item => { const p = document.createElement('p'); p.textContent = new Date(item.ts * 1000).toLocaleTimeString() + ' · ' + (item.reason || item.type); return p; }));
+  } catch (error) {
+    if (error.message !== 'login') toast('Connect the ESP32 over Bluetooth from the Device page');
+  }
+  renderBle(bleSnapshot());
+}
+
+async function pumpCommand(on) {
+  try {
+    if (bleSnapshot()?.connected) await setBlePump(on);
+    else await api('/manual', { method: 'POST', body: JSON.stringify({ action: on ? 'pump_on' : 'pump_off', durationSec: 10 }) });
+    toast(on ? 'Pump command sent over BLE' : 'Pump stopped over BLE');
+  } catch (error) { toast(error.message); }
+}
+
+q('#pump').onclick = () => pumpCommand(true);
+q('#stop').onclick = () => pumpCommand(false);
+onBleTelemetry(renderBle);
+resumeBle().then(renderBle).catch(() => {});
+startPolling(load);

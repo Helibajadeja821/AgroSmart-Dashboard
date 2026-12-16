@@ -1,9 +1,63 @@
-import {api,toast} from '/assets/app.js';
-const q=s=>document.querySelector(s), dialog=q('#connectDialog');
-let pairing=null;
-function renderDevices(items=[]){q('#deviceCount').textContent=`${items.length} ${items.length===1?'device':'devices'}`;const list=q('#devices');list.replaceChildren();if(!items.length){const p=document.createElement('p');p.className='muted';p.textContent='No devices paired yet.';list.append(p);return}items.forEach(d=>{const card=document.createElement('article');card.className='device-row';const title=document.createElement('div');const name=document.createElement('strong');name.textContent=d.name;const id=document.createElement('span');id.className='muted';id.textContent=d.deviceId;title.append(name,id);const meta=document.createElement('div');meta.className='device-meta';const online=d.lastSeenAt&&Date.now()/1000-d.lastSeenAt<120;meta.textContent=online?'Online':'Offline';meta.classList.add(online?'online':'offline');card.append(title,meta);list.append(card)})}
-async function load(){try{const data=await api('/devices');renderDevices(data.devices)}catch(e){if(e.message!=='login')toast('Could not load devices')}}
-q('#connectDevice').onclick=()=>{q('#pairingResult').hidden=true;q('#pairingError').textContent='';dialog.showModal();q('#deviceId').focus()};q('#closeDialog').onclick=()=>dialog.close();
-q('#pairForm').onsubmit=async e=>{e.preventDefault();const button=q('#requestCode');button.disabled=true;q('#pairingError').textContent='';try{pairing=await fetch('/api/device/pair/request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceId:q('#deviceId').value.trim(),fw:'pot-test-1.0.0'})}).then(async r=>{if(!r.ok)throw Error(await r.text());return r.json()});q('#pairingCode').textContent=pairing.code;q('#pairingExpiry').textContent=`Expires in ${Math.ceil(pairing.expiresIn/60)} minutes`;q('#pairingResult').hidden=false}catch(err){q('#pairingError').textContent='Could not generate a pairing code. Check the device ID and try again.'}finally{button.disabled=false}};
-q('#claimDevice').onclick=async()=>{if(!pairing)return;try{await api('/devices/claim',{method:'POST',body:JSON.stringify({code:pairing.code,name:q('#deviceName').value.trim()})});dialog.close();toast('Device claimed. Keep the board online to finish pairing.');load()}catch(e){q('#pairingError').textContent='The code is invalid, expired, or already claimed.'}};
-load();
+import { bleSupported, connectBle, onBleTelemetry, setBlePump } from '/assets/ble.js';
+import { toast } from '/assets/app.js';
+
+const q = selector => document.querySelector(selector);
+const dialog = q('#connectDialog');
+const connectButton = q('#connectDevice');
+const bleButton = q('#bleConnect');
+
+function render(payload = {}) {
+  const connected = payload.connected !== false;
+  q('#bleStatus').textContent = connected ? 'Bluetooth connected' : 'Bluetooth disconnected';
+  q('#bleStatus').className = `pill ${connected ? 'online' : ''}`;
+  const temp = payload.tempC == null ? '—' : Number(payload.tempC).toFixed(1);
+  const humidity = payload.humidityPct == null ? '—' : Number(payload.humidityPct).toFixed(0);
+  q('#bleTelemetry').textContent = Number.isFinite(payload.moisturePct)
+    ? `Soil ${Math.round(payload.moisturePct)}% · ${temp}°C · ${humidity}% RH`
+    : 'Waiting for sensor data';
+  q('#blePumpOn').disabled = !connected;
+  q('#blePumpOff').disabled = !connected;
+  q('#deviceCount').textContent = connected && payload.deviceId ? '1 device' : '0 devices';
+  const list = q('#devices');
+  list.replaceChildren();
+  const item = document.createElement('article');
+  item.className = 'device-row';
+  const title = document.createElement('div');
+  const name = document.createElement('strong');
+  name.textContent = payload.deviceId || 'AgroSmart ESP32';
+  const detail = document.createElement('span');
+  detail.className = 'muted';
+  detail.textContent = connected ? 'Direct browser BLE connection' : 'Connect from the button above';
+  title.append(name, detail);
+  const state = document.createElement('div');
+  state.className = `device-meta ${connected ? 'online' : 'offline'}`;
+  state.textContent = connected ? 'Connected' : 'Offline';
+  item.append(title, state);
+  list.append(item);
+}
+
+async function connect() {
+  q('#pairingError').textContent = '';
+  if (!bleSupported()) {
+    q('#pairingError').textContent = 'Use Chrome or Edge on HTTPS to connect with Web Bluetooth.';
+    return;
+  }
+  bleButton.disabled = true;
+  try {
+    await connectBle();
+    dialog.close();
+    toast('ESP32 connected over Bluetooth');
+  } catch (error) {
+    q('#pairingError').textContent = error.name === 'NotFoundError' ? 'No device selected.' : error.message;
+  } finally {
+    bleButton.disabled = false;
+  }
+}
+
+connectButton.onclick = () => { q('#pairingError').textContent = ''; dialog.showModal(); };
+q('#closeDialog').onclick = () => dialog.close();
+bleButton.onclick = connect;
+q('#blePumpOn').onclick = () => setBlePump(true).then(() => toast('LED/relay turned on')).catch(error => toast(error.message));
+q('#blePumpOff').onclick = () => setBlePump(false).then(() => toast('LED/relay turned off')).catch(error => toast(error.message));
+onBleTelemetry(render);
+render({ connected: false });

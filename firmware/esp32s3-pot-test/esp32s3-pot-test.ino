@@ -1,225 +1,151 @@
 /*
-  AgroSmart ESP32-S3 bench test
+  AgroSmart ESP32-S3 BLE bench test
 
-  Hardware for this test:
-    10k potentiometer: one outer pin to 3.3V, the other to GND, wiper to A0
-    LED: D1 through a 220 ohm resistor to LED anode, LED cathode to GND
+  Install the Arduino libraries: "DHT sensor library" by Adafruit and
+  "Adafruit Unified Sensor". BLE is included with the ESP32 Arduino core.
 
-  This sketch tests WiFi, the AgroSmart health endpoint, ADC readings, and
-  relay-style output behavior. It is not the production irrigation firmware.
+  XIAO ESP32-S3 wiring:
+    HW-080 AO -> GPIO1/A0
+    DHT22 DATA -> GPIO3/D2
+    relay IN -> GPIO2/D1
+
+  Classic ESP32 Dev Module wiring:
+    HW-080 AO -> GPIO34
+    DHT22 DATA -> GPIO4
+    relay IN -> GPIO26
+
+  Power the HW-080 and DHT22 from 3.3V, connect all grounds, and use a
+  suitable relay module/driver for a pump. Never drive a pump directly from GPIO.
 */
 #include <Arduino.h>
-#include <HTTPClient.h>
-#include <Preferences.h>
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
+#include <BLE2902.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <DHT.h>
 
-// Edit these values before uploading.
-const char* WIFI_SSID = "YOUR_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* SERVER_BASE_URL = "https://agro-smart-dashboard.vercel.app";
-
-// XIAO ESP32-S3: A0/D0 = GPIO1 (ADC), D1 = GPIO2 (external LED output).
-const int POTENTIOMETER_PIN = 1;
-const int LED_RELAY_PIN = 2;
-const bool LED_ACTIVE_HIGH = true;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+const int SOIL_SENSOR_PIN = 1;
+const int DHT22_PIN = 3;
+const int RELAY_PIN = 2;
+#else
+const int SOIL_SENSOR_PIN = 34;
+const int DHT22_PIN = 4;
+const int RELAY_PIN = 26;
+#endif
+const int DHT_TYPE = DHT22;
+const bool RELAY_ACTIVE_LOW = true;
+const int DRY_RAW = 3200;
+const int WET_RAW = 1400;
 const int START_BELOW_PERCENT = 35;
-const unsigned long REPORT_INTERVAL_MS = 10000;
-
-// Leave empty to test only WiFi and /api/health. Fill after dashboard pairing
-// to post telemetry to /api/device/telemetry.
+const unsigned long REPORT_INTERVAL_MS = 2000;
+const char* DEVICE_NAME = "AgroSmart ESP32-S3";
 const char* DEVICE_ID = "esp32s3-pot-test";
-const char* DEVICE_KEY = "";
-const char* FIRMWARE_VERSION = "pot-test-1.0.0";
-String currentDeviceKey = DEVICE_KEY;
-Preferences preferences;
+const char* FIRMWARE_VERSION = "ble-dht22-1.0.0";
 
-unsigned long lastReport = 0;
+static const char* SERVICE_UUID = "7b7a0001-5a11-4f2b-9c90-7a6a4f6d1001";
+static const char* TELEMETRY_UUID = "7b7a0002-5a11-4f2b-9c90-7a6a4f6d1001";
+static const char* CONTROL_UUID = "7b7a0003-5a11-4f2b-9c90-7a6a4f6d1001";
+
+BLECharacteristic* telemetryCharacteristic;
+bool deviceConnected = false;
 bool ledOn = false;
+float temperatureC = NAN;
+float humidityPct = NAN;
+unsigned long lastReport = 0;
+DHT dht(DHT22_PIN, DHT_TYPE);
+void setLed(bool on);
 
-void beginRequest(HTTPClient& http, WiFiClientSecure& secure, const String& url) {
-  if (url.startsWith("https://")) {
-    secure.setInsecure(); // Bench test only. Use a root CA in production.
-    http.begin(secure, url);
-  } else {
-    http.begin(url);
+class ServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer*) override { deviceConnected = true; }
+  void onDisconnect(BLEServer* server) override {
+    deviceConnected = false;
+    delay(100);
+    server->startAdvertising();
   }
-}
+};
 
-String jsonValue(const String& body, const String& key) {
-  String marker = "\"" + key + "\":\"";
-  int start = body.indexOf(marker);
-  if (start < 0) return "";
-  start += marker.length();
-  int end = body.indexOf('"', start);
-  return end < 0 ? "" : body.substring(start, end);
-}
+class ControlCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* characteristic) override {
+    String command = characteristic->getValue().c_str();
+    if (command.indexOf("\"pump\":true") >= 0) setLed(true);
+    if (command.indexOf("\"pump\":false") >= 0) setLed(false);
+  }
+};
 
 void setLed(bool on) {
   ledOn = on;
-  digitalWrite(LED_RELAY_PIN, LED_ACTIVE_HIGH ? on : !on);
-}
-
-void connectWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-
-  Serial.printf("Connecting to WiFi: %s\n", WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  unsigned long started = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - started < 20000) {
-    setLed(!ledOn);
-    Serial.print(".");
-    delay(250);
-  }
-  setLed(false);
-  Serial.println();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("WiFi connected. IP: ");
-    Serial.println(WiFi.localIP());
-  } else {
-    Serial.println("WiFi connection failed. Retrying later.");
-  }
+  digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? !on : on);
 }
 
 int readPotentiometerRaw() {
-  const int samples = 10;
   long total = 0;
-
-  for (int i = 0; i < samples; i++) {
-    total += analogRead(POTENTIOMETER_PIN);
-    delay(5);
+  for (int i = 0; i < 10; i++) {
+    total += analogRead(SOIL_SENSOR_PIN);
+    delay(3);
   }
-
-  return static_cast<int>(total / samples);
+  return static_cast<int>(total / 10);
 }
 
 int rawToPercent(int raw) {
-  // Turn the knob clockwise toward 3.3V into a higher moisture percentage.
-  return constrain(map(raw, 0, 4095, 0, 100), 0, 100);
+  return constrain(map(raw, DRY_RAW, WET_RAW, 0, 100), 0, 100);
 }
 
-void checkHealth() {
-  HTTPClient http;
-  WiFiClientSecure secure;
-  String url = String(SERVER_BASE_URL) + "/api/health";
-  beginRequest(http, secure, url);
-  int status = http.GET();
-
-  if (status > 0) {
-    Serial.printf("Health endpoint: HTTP %d\n", status);
-  } else {
-    Serial.printf("Health request failed: %s\n", http.errorToString(status).c_str());
-  }
-  http.end();
+String telemetryJson(int raw, int moisturePercent) {
+  String payload = "{\"deviceId\":\"" + String(DEVICE_ID) + "\",\"raw\":" + String(raw);
+  payload += ",\"moisturePct\":" + String(moisturePercent);
+  payload += ",\"tempC\":" + (isnan(temperatureC) ? String("null") : String(temperatureC, 1));
+  payload += ",\"humidityPct\":" + (isnan(humidityPct) ? String("null") : String(humidityPct, 1));
+  payload += ",\"pumpOn\":" + String(ledOn ? "true" : "false");
+  payload += ",\"mode\":\"manual\",\"uptimeSec\":" + String(millis() / 1000);
+  payload += ",\"fw\":\"" + String(FIRMWARE_VERSION) + "\"}";
+  return payload;
 }
 
-void postTelemetry(int raw, int moisturePercent) {
-  if (currentDeviceKey.length() == 0) {
-    Serial.println("Telemetry skipped: pair this device and add DEVICE_KEY first.");
-    return;
-  }
-
-  HTTPClient http;
-  WiFiClientSecure secure;
-  String url = String(SERVER_BASE_URL) + "/api/device/telemetry";
-  beginRequest(http, secure, url);
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("x-device-id", DEVICE_ID);
-  http.addHeader("x-device-key", currentDeviceKey);
-
-  String payload = "{";
-  payload += "\"deviceId\":\"" + String(DEVICE_ID) + "\",";
-  payload += "\"raw\":" + String(raw) + ",";
-  payload += "\"moisturePct\":" + String(moisturePercent) + ",";
-  payload += "\"pumpOn\":" + String(ledOn ? "true" : "false") + ",";
-  payload += "\"mode\":\"manual\",";
-  payload += "\"rssi\":" + String(WiFi.RSSI()) + ",";
-  payload += "\"uptimeSec\":" + String(millis() / 1000) + ",";
-  payload += "\"fw\":\"" + String(FIRMWARE_VERSION) + "\"}";
-
-  int status = http.POST(payload);
-  Serial.printf("Telemetry: HTTP %d\n", status);
-  if (status > 0) Serial.println(http.getString());
-  http.end();
-}
-
-void pairDevice() {
-  if (currentDeviceKey.length() > 0) return;
-
-  HTTPClient http;
-  WiFiClientSecure secure;
-  String url = String(SERVER_BASE_URL) + "/api/device/pair/request";
-  beginRequest(http, secure, url);
-  http.addHeader("Content-Type", "application/json");
-  String requestBody = String("{\"deviceId\":\"") + DEVICE_ID + "\",\"fw\":\"" + FIRMWARE_VERSION + "\"}";
-  int status = http.POST(requestBody);
-  String response = status > 0 ? http.getString() : "";
-  http.end();
-
-  if (status != 200) {
-    Serial.printf("Pairing request failed: HTTP %d\n", status);
-    return;
-  }
-
-  Serial.print("Pairing code: ");
-  Serial.println(jsonValue(response, "code"));
-  Serial.println("Claim this code in the dashboard, then keep the board online.");
-
-  for (int attempt = 0; attempt < 40 && currentDeviceKey.length() == 0; attempt++) {
-    delay(3000);
-    HTTPClient poll;
-    WiFiClientSecure pollSecure;
-    String pollUrl = String(SERVER_BASE_URL) + "/api/device/pair/status?deviceId=" + DEVICE_ID;
-    beginRequest(poll, pollSecure, pollUrl);
-    int pollStatus = poll.GET();
-    String pollBody = pollStatus > 0 ? poll.getString() : "";
-    poll.end();
-    if (pollBody.indexOf("\"status\":\"paired\"") >= 0) {
-      currentDeviceKey = jsonValue(pollBody, "deviceKey");
-      if (currentDeviceKey.length() > 0) {
-        preferences.begin("agro-test", false);
-        preferences.putString("deviceKey", currentDeviceKey);
-        preferences.end();
-        Serial.println("Device paired successfully.");
-      }
-    }
-  }
+void setupBle() {
+  BLEDevice::init(DEVICE_NAME);
+  BLEServer* server = BLEDevice::createServer();
+  server->setCallbacks(new ServerCallbacks());
+  BLEService* service = server->createService(SERVICE_UUID);
+  telemetryCharacteristic = service->createCharacteristic(TELEMETRY_UUID, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+  telemetryCharacteristic->addDescriptor(new BLE2902());
+  BLECharacteristic* control = service->createCharacteristic(CONTROL_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  control->setCallbacks(new ControlCallbacks());
+  telemetryCharacteristic->setValue("{\"status\":\"ready\"}");
+  service->start();
+  BLEAdvertising* advertising = BLEDevice::getAdvertising();
+  advertising->addServiceUUID(SERVICE_UUID);
+  advertising->setScanResponse(true);
+  advertising->setMinPreferred(0x06);
+  advertising->setMinPreferred(0x12);
+  BLEDevice::startAdvertising();
 }
 
 void setup() {
-  // Safe output state before networking starts.
-  pinMode(LED_RELAY_PIN, OUTPUT);
-  setLed(false);
-  pinMode(POTENTIOMETER_PIN, INPUT);
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(SOIL_SENSOR_PIN, INPUT);
   analogReadResolution(12);
-
+  setLed(false);
   Serial.begin(115200);
-  delay(300);
-  Serial.println("\nAgroSmart ESP32-S3 potentiometer test");
-  preferences.begin("agro-test", false);
-  currentDeviceKey = preferences.getString("deviceKey", currentDeviceKey);
-  preferences.end();
-  connectWiFi();
-  if (WiFi.status() == WL_CONNECTED) pairDevice();
+  dht.begin();
+  setupBle();
+  Serial.println("AgroSmart BLE ready. Open the dashboard Device page and connect.");
 }
 
 void loop() {
-  connectWiFi();
-
   if (millis() - lastReport < REPORT_INTERVAL_MS) {
-    delay(20);
+    delay(10);
     return;
   }
   lastReport = millis();
-
   int raw = readPotentiometerRaw();
   int moisturePercent = rawToPercent(raw);
-  setLed(moisturePercent < START_BELOW_PERCENT);
-
-  Serial.printf("raw=%d moisture=%d%% led=%s rssi=%d\n", raw, moisturePercent, ledOn ? "ON" : "OFF", WiFi.RSSI());
-  checkHealth();
-  postTelemetry(raw, moisturePercent);
+  temperatureC = dht.readTemperature();
+  humidityPct = dht.readHumidity();
+  if (moisturePercent < START_BELOW_PERCENT) setLed(true);
+  if (moisturePercent >= START_BELOW_PERCENT + 10) setLed(false);
+  String payload = telemetryJson(raw, moisturePercent);
+  telemetryCharacteristic->setValue(payload.c_str());
+  if (deviceConnected) telemetryCharacteristic->notify();
+  Serial.printf("soil=%d%% temp=%.1fC humidity=%.1f%% relay=%s ble=%s\n", moisturePercent, temperatureC, humidityPct, ledOn ? "ON" : "OFF", deviceConnected ? "connected" : "advertising");
 }
