@@ -1,52 +1,22 @@
+
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "services": {
-    "server": {
-      "root": "server",
-      "framework": "fastapi",
-      "entrypoint": "main:app"
-    },
     "app": {
-      "root": "."
+      "root": ".",
+      "framework": "container",
+      "runtime": "container",
+      "entrypoint": "Dockerfile"
     }
   },
   "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": {
-        "service": "server"
-      }
-    },
-    {
-      "source": "/history",
-      "destination": "/history.html"
-    },
-    {
-      "source": "/schedule",
-      "destination": "/schedule.html"
-    },
-    {
-      "source": "/alerts",
-      "destination": "/alerts.html"
-    },
-    {
-      "source": "/device",
-      "destination": "/device.html"
-    },
-    {
-      "source": "/about",
-      "destination": "/about.html"
-    },
-    {
-      "source": "/login",
-      "destination": "/login.html"
-    },
-    {
-      "source": "/(.*)",
-      "destination": {
-        "service": "app"
-      }
-    }
+    { "source": "/history", "destination": "/history.html" },
+    { "source": "/schedule", "destination": "/schedule.html" },
+    { "source": "/alerts", "destination": "/alerts.html" },
+    { "source": "/device", "destination": "/device.html" },
+    { "source": "/about", "destination": "/about.html" },
+    { "source": "/login", "destination": "/login.html" },
+    { "source": "/(.*)", "destination": { "service": "app" } }
   ],
   "cleanUrls": true,
   "headers": [
