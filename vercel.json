@@ -1,22 +1,14 @@
 
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "services": {
-    "app": {
-      "root": ".",
-      "framework": "container",
-      "runtime": "container",
-      "entrypoint": "Dockerfile"
-    }
-  },
+  "framework": "fastapi",
   "rewrites": [
     { "source": "/history", "destination": "/history.html" },
     { "source": "/schedule", "destination": "/schedule.html" },
     { "source": "/alerts", "destination": "/alerts.html" },
     { "source": "/device", "destination": "/device.html" },
     { "source": "/about", "destination": "/about.html" },
-    { "source": "/login", "destination": "/login.html" },
-    { "source": "/(.*)", "destination": { "service": "app" } }
+    { "source": "/login", "destination": "/login.html" }
   ],
   "cleanUrls": true,
   "headers": [
