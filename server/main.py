@@ -113,7 +113,7 @@ async def login(body: Login, request: Request, response: Response):
     if len(attempts) >= 5: raise HTTPException(429, "Too many login attempts")
     c = db(); user = c.execute("SELECT * FROM admin_user WHERE id=?", (body.id,)).fetchone(); c.close()
     if not user or not password_ok(body.password, user["password_hash"]): LOGIN_TRIES[ip] = attempts + [now]; raise HTTPException(401, "Invalid credentials")
-    LOGIN_TRIES.pop(ip, None); response.set_cookie("agrosmart_session", make_session(user["id"]), max_age=cfg.SESSION_TTL_SECONDS, httponly=True, samesite="lax", secure=False); return {"ok": True, "id": user["id"]}
+    LOGIN_TRIES.pop(ip, None); response.set_cookie("agrosmart_session", make_session(user["id"]), max_age=cfg.SESSION_TTL_SECONDS, httponly=True, samesite="lax", secure=request.url.scheme == "https"); return {"ok": True, "id": user["id"]}
 @app.post("/api/auth/logout")
 async def logout(response: Response): response.delete_cookie("agrosmart_session"); return {"ok": True}
 @app.get("/api/auth/me")
