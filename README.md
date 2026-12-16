@@ -8,7 +8,7 @@
 - Department: Information & Communication Technology (ICT)
 - Project Team: Pal Patel; Tushar Sagar; Heliba Jadeja
 - Dashboard Development: Heliba Jadeja
-- Current Status: Online Software Demo; Real ESP32 Integration Pending
+- Current Status: Dashboard available; Real ESP32 integration pending
 
 The status text should be updated once real ESP32 integration is completed.
 
