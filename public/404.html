@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="The AgroSmart page could not be found.">
+  <meta name="theme-color" content="#17382b">
+  <title>Page not found | AgroSmart</title>
+  <style>
+    :root{color-scheme:light;--forest:#17382b;--forest-2:#28573f;--ink:#1c2b22;--muted:#65736a;--paper:#f5f6f1;--card:#fffefa;--line:#d6ddd3;--soil:#9a642b;--field:#dfe9df;--ease:cubic-bezier(.22,1,.36,1)}
+    *{box-sizing:border-box}html,body{min-height:100%;margin:0}body{background:var(--paper);color:var(--ink);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+    a{color:inherit}.page{min-height:100vh;display:grid;place-items:center;padding:32px}.shell{width:min(100%,1040px);display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,420px);gap:72px;align-items:center}
+    .brand{display:inline-flex;align-items:center;gap:10px;color:var(--forest);font-weight:600;text-decoration:none}.brand img{width:30px;height:30px}.eyebrow{margin:0 0 16px;color:var(--soil);font-size:12px;letter-spacing:.08em;text-transform:uppercase}.code{display:inline-block;margin-bottom:16px;color:var(--forest-2);font:500 14px/1 "SFMono-Regular",Consolas,monospace;letter-spacing:.06em}
+    h1{max-width:520px;margin:0;font-size:clamp(42px,6vw,72px);font-weight:500;line-height:1.02;letter-spacing:-.055em}p{max-width:440px;margin:20px 0 0;color:var(--muted);font-size:17px;line-height:28px}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:32px}button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 17px;border:1px solid var(--forest);border-radius:8px;background:var(--forest);color:#fff;text-decoration:none;font:500 14px inherit;cursor:pointer;transition:background 160ms var(--ease),border-color 160ms var(--ease),transform 160ms var(--ease)}.button.secondary{background:transparent;border-color:var(--line);color:var(--ink)}button:hover,.button:hover{background:var(--forest-2)}.button.secondary:hover{background:var(--card);border-color:var(--forest-2)}button:active,.button:active{transform:scale(.98)}button:focus-visible,.button:focus-visible{outline:2px solid var(--soil);outline-offset:3px}
+    .instrument{position:relative;min-height:360px;padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--card);box-shadow:0 12px 32px rgba(24,42,31,.07);overflow:hidden}.instrument:before{content:"";position:absolute;inset:auto 24px 24px;height:1px;background:var(--line)}.instrument-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px}.instrument-title{font-size:13px;color:var(--muted)}.status{display:inline-flex;align-items:center;gap:8px;color:var(--forest-2);font-size:12px}.status-dot{width:8px;height:8px;border-radius:50%;background:var(--soil)}.plot{position:relative;height:224px;border-left:1px solid var(--line);border-bottom:1px solid var(--line);background:repeating-linear-gradient(to bottom,transparent 0 43px,rgba(214,221,211,.55) 44px),repeating-linear-gradient(to right,transparent 0 59px,rgba(214,221,211,.45) 60px)}.plot:after{content:"";position:absolute;left:12%;right:8%;bottom:18%;height:30%;background:var(--field);clip-path:polygon(0 84%,15% 70%,30% 77%,46% 40%,61% 52%,78% 22%,100% 0,100% 100%,0 100%);opacity:.65}.route{position:absolute;z-index:1;left:10%;top:50%;width:80%;height:2px;overflow:visible;fill:none;stroke:var(--forest-2);stroke-width:3;stroke-linecap:round;stroke-dasharray:6 10;stroke-dashoffset:180;animation:draw-route 1800ms var(--ease) 250ms forwards}.node{position:absolute;z-index:2;left:78%;top:calc(50% - 6px);width:12px;height:12px;border-radius:50%;background:var(--soil);box-shadow:0 0 0 5px rgba(154,100,43,.12);animation:arrive 1800ms var(--ease) 250ms both}.plot-label{position:absolute;z-index:3;left:10%;bottom:10px;color:var(--muted);font:12px/1 "SFMono-Regular",Consolas,monospace}.plot-label.end{left:auto;right:8%}.note{position:absolute;right:24px;bottom:24px;color:var(--muted);font-size:12px}
+    @keyframes draw-route{to{stroke-dashoffset:0}}@keyframes arrive{0%{opacity:0;transform:translateX(-140px)}65%{opacity:1}100%{opacity:1;transform:translateX(0)}}
+    @media(max-width:780px){.page{padding:24px}.shell{grid-template-columns:1fr;gap:40px}.instrument{min-height:300px}.plot{height:180px}h1{font-size:48px}}
+    @media(prefers-reduced-motion:reduce){.route,.node{animation:none}.route{stroke-dashoffset:0}.node{opacity:1;transform:none}}
+  </style>
+</head>
+<body>
+  <main class="page">
+    <div class="shell">
+      <section>
+        <a class="brand" href="/"><img src="/assets/logo-mark.svg" alt=""><span>AgroSmart</span></a>
+        <p class="eyebrow" style="margin-top:64px">Signal lost</p>
+        <span class="code">ERROR 404 · <span id="missingPath">ROUTE NOT FOUND</span></span>
+        <h1>This field is not on the map</h1>
+        <p>The page you requested is outside the current dashboard route. Return to the field overview or check the device connection.</p>
+        <div class="actions"><a class="button" href="/">Back to dashboard</a><a class="button secondary" href="/device">Open devices</a></div>
+      </section>
+      <section class="instrument" aria-label="Irrigation route status">
+        <div class="instrument-head"><span class="instrument-title">Field route monitor</span><span class="status"><i class="status-dot" aria-hidden="true"></i>Waiting for route</span></div>
+        <div class="plot"><svg class="route" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true"><path d="M0 1 C18 1,24 0,38 1 S65 2,100 1"></path></svg><span class="node" aria-hidden="true"></span><span class="plot-label">dashboard</span><span class="plot-label end">requested path</span></div>
+        <span class="note">No pump action was sent</span>
+      </section>
+    </div>
+  </main>
+  <script>document.querySelector('#missingPath').textContent=location.pathname.length>20?location.pathname.slice(0,17)+'…':location.pathname;</script>
+</body>
+</html>
