@@ -1,161 +1,209 @@
 """AgroSmart local-first irrigation API."""
-import asyncio, base64, csv, hashlib, hmac, io, json, logging, os, secrets, sqlite3, time
+import base64, hashlib, hmac, json, logging, secrets, sqlite3, time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Literal
 from fastapi import FastAPI, HTTPException, Request, Response, Header
-from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, model_validator
+from config import app_config as cfg
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = Path(os.getenv("AGROSMART_DB_PATH", Path(__file__).resolve().parent / "agrosmart.db"))
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
-SESSION_SECRET = os.getenv("SESSION_SECRET", "change-session-secret")
-DEVICE_TOKEN = os.getenv("DEVICE_TOKEN", "change-me")
-TZ_NAME = os.getenv("TZ", "Asia/Kolkata")
-if ADMIN_PASSWORD == "admin123": logging.warning("INSECURE DEFAULT ADMIN_PASSWORD IS IN USE")
-if DEVICE_TOKEN == "change-me": logging.warning("INSECURE DEFAULT DEVICE_TOKEN IS IN USE")
-if SESSION_SECRET == "change-session-secret": logging.warning("INSECURE DEFAULT SESSION_SECRET IS IN USE")
+DB_PATH = cfg.DB_PATH
+LOGIN_TRIES: dict[str, list[float]] = {}
+PAIR_TRIES: dict[str, list[float]] = {}
+CLAIM_TRIES: dict[str, list[float]] = {}
 logging.basicConfig(level=logging.INFO)
-LOGIN_TRIES = []
-DB_LOCK = asyncio.Lock()
+DEFAULT_SETTINGS = {"version": 1, "autoEnabled": True, "startBelowPct": cfg.DEFAULT_START_BELOW_PCT, "stopAbovePct": cfg.DEFAULT_STOP_ABOVE_PCT, "maxRunSec": cfg.DEFAULT_MAX_RUN_SECONDS, "minOffSec": cfg.DEFAULT_MIN_OFF_SECONDS, "calibration": {"dryRaw": cfg.DEFAULT_DRY_RAW, "wetRaw": cfg.DEFAULT_WET_RAW}, "calibrateRequest": None, "windows": [], "timezoneOffsetMin": cfg.DEFAULT_TIMEZONE_OFFSET_MIN}
 
-DEFAULTS = {"mode":"auto", "manual_pump":False, "manual_until_epoch":0, "soil_on_below":35, "soil_off_above":60,
- "max_run_s":900, "min_off_s":120, "dry_raw":3200, "wet_raw":1400,
- "schedule":[{"days":[0,1,2,3,4,5,6],"time":"06:00","minutes":10,"enabled":True}],
- "alert_prefs":{"temp_high":True,"temp_low":False,"humidity_high":True,"soil_dry":True,"sensor_fault":True,"pump_events":True,"quiet_start":"22:00","quiet_end":"06:00"}}
-LIVE = {"reading":None,"last_seen":0,"pump_on":False,"mode":"auto","reason":"Waiting for device","pending":False,"rssi":None,"uptime_s":0,"fw":"-","fault":None,"last_pump_change":0}
-
-def conn():
-    c = sqlite3.connect(DB_PATH); c.row_factory = sqlite3.Row; return c
-def init_db():
-    c=conn(); c.executescript("""
-    CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS readings (id INTEGER PRIMARY KEY, ts REAL, soil_raw INTEGER, soil_pct REAL, temp_c REAL, humidity REAL, pump_on INTEGER, rssi INTEGER, fault TEXT, reason TEXT);
-    CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, ts REAL, severity TEXT, type TEXT, message TEXT, read INTEGER DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, kind TEXT, message TEXT);
-    """);
-    if not c.execute("SELECT 1 FROM settings WHERE id=1").fetchone(): c.execute("INSERT INTO settings VALUES(1,?)",(json.dumps(DEFAULTS),))
+def db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(DB_PATH, timeout=10); c.row_factory = sqlite3.Row; c.execute("PRAGMA journal_mode=WAL"); return c
+def password_hash(value: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16); digest = hashlib.scrypt(value.encode(), salt=salt, n=2**14, r=8, p=1)
+    return "scrypt$" + base64.urlsafe_b64encode(salt).decode() + "$" + base64.urlsafe_b64encode(digest).decode()
+def password_ok(value: str, encoded: str) -> bool:
+    try:
+        _, salt, digest = encoded.split("$"); salt_b = base64.urlsafe_b64decode(salt.encode()); actual = hashlib.scrypt(value.encode(), salt=salt_b, n=2**14, r=8, p=1)
+        return hmac.compare_digest(actual, base64.urlsafe_b64decode(digest.encode()))
+    except (ValueError, TypeError): return False
+def secret_setting(c, key: str, size: int = 32) -> str:
+    row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    if row: return row[0]
+    value = secrets.token_urlsafe(size); c.execute("INSERT INTO settings(key,value) VALUES(?,?)", (key, value)); return value
+def init_db() -> None:
+    c = db(); c.executescript("""
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS admin_user (id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, is_default_password INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL, device_id TEXT UNIQUE NOT NULL, key_hash TEXT NOT NULL, paired_at REAL NOT NULL, last_seen_at REAL, fw TEXT, owner_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pairing_requests (code TEXT PRIMARY KEY, device_id TEXT NOT NULL, fw TEXT, expires_at REAL NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, device_key TEXT);
+    CREATE TABLE IF NOT EXISTS settings_data (owner_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS telemetry (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, ts REAL NOT NULL, raw INTEGER NOT NULL, moisture_pct REAL NOT NULL, pump_on INTEGER NOT NULL, mode TEXT NOT NULL, rssi INTEGER, uptime_sec INTEGER, fw TEXT);
+    CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, type TEXT NOT NULL, reason TEXT, ts REAL NOT NULL, value REAL);
+    CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, action TEXT NOT NULL, duration_sec INTEGER NOT NULL, created_at REAL NOT NULL, acked_at REAL);
+    """); secret_setting(c, "sessionSecret")
+    if not c.execute("SELECT 1 FROM admin_user LIMIT 1").fetchone(): c.execute("INSERT INTO admin_user VALUES(?,?,1)", (cfg.DEFAULT_ADMIN_ID, password_hash(cfg.DEFAULT_ADMIN_PASSWORD)))
+    if not c.execute("SELECT 1 FROM settings_data WHERE owner_id=?", (cfg.DEFAULT_ADMIN_ID,)).fetchone(): c.execute("INSERT INTO settings_data VALUES(?,?)", (cfg.DEFAULT_ADMIN_ID, json.dumps(DEFAULT_SETTINGS)))
     c.commit(); c.close()
-def settings():
-    c=conn(); row=c.execute("SELECT data FROM settings WHERE id=1").fetchone(); c.close(); return json.loads(row[0])
-def save_settings(d):
-    c=conn(); c.execute("UPDATE settings SET data=? WHERE id=1",(json.dumps(d),)); c.commit(); c.close()
-def add_event(kind,msg):
-    c=conn(); c.execute("INSERT INTO events(ts,kind,message) VALUES(?,?,?)",(time.time(),kind,msg)); c.commit(); c.close()
-def alert(severity, typ, msg):
-    c=conn(); now=time.time(); old=c.execute("SELECT ts FROM alerts WHERE type=? ORDER BY ts DESC LIMIT 1",(typ,)).fetchone()
-    if old and now-old[0] < 1800: c.close(); return
-    c.execute("INSERT INTO alerts(ts,severity,type,message) VALUES(?,?,?,?,?)".replace("VALUES(?,?,?,?,?)","VALUES(?,?,?,?)"),(now,severity,typ,msg)); c.commit(); c.close()
-def signed_cookie():
-    payload=f"{int(time.time())+604800}:{secrets.token_urlsafe(12)}"; sig=hmac.new(SESSION_SECRET.encode(),payload.encode(),hashlib.sha256).digest()
-    return base64.urlsafe_b64encode(payload.encode()+b"."+sig).decode()
-def valid_cookie(value):
+def owner_settings() -> dict:
+    c = db(); row = c.execute("SELECT data FROM settings_data WHERE owner_id=?", (cfg.DEFAULT_ADMIN_ID,)).fetchone(); c.close(); return json.loads(row[0])
+def save_settings(data: dict) -> None:
+    c = db(); c.execute("UPDATE settings_data SET data=? WHERE owner_id=?", (json.dumps(data), cfg.DEFAULT_ADMIN_ID)); c.commit(); c.close()
+def session_secret() -> bytes:
+    c = db(); value = secret_setting(c, "sessionSecret"); c.commit(); c.close(); return value.encode()
+def make_session(user_id: str) -> str:
+    payload = f"{user_id}:{int(time.time()) + cfg.SESSION_TTL_SECONDS}:{secrets.token_urlsafe(8)}".encode(); sig = hmac.new(session_secret(), payload, hashlib.sha256).digest(); return base64.urlsafe_b64encode(payload + b"." + sig).decode()
+def session_user(value: str) -> str | None:
     try:
-        raw=base64.urlsafe_b64decode(value.encode()); payload,sig=raw.rsplit(b".",1); exp=int(payload.split(b":",1)[0])
-        return exp>time.time() and hmac.compare_digest(sig,hmac.new(SESSION_SECRET.encode(),payload,hashlib.sha256).digest())
-    except Exception: return False
-async def user(request: Request):
-    if not valid_cookie(request.cookies.get("agrosmart_session","")): raise HTTPException(401,"Login required")
-def device_ok(token):
-    if not token or not hmac.compare_digest(token, DEVICE_TOKEN): raise HTTPException(401,"Invalid device token")
-def offset_s():
-    try:
-        from zoneinfo import ZoneInfo
-        return int(datetime.now(ZoneInfo(TZ_NAME)).utcoffset().total_seconds())
-    except Exception: return 19800
-def desired():
-    s=settings(); return {k:s[k] for k in DEFAULTS}|{"server_epoch":int(time.time()),"tz_offset_s":offset_s()}
-def current_status():
-    age=max(0,time.time()-LIVE["last_seen"]) if LIVE["last_seen"] else None
-    c=conn(); unread=c.execute("SELECT count(*) FROM alerts WHERE read=0").fetchone()[0]; day=time.time()-((time.time()+offset_s())%86400)
-    runtime=0; rows=c.execute("SELECT ts,pump_on FROM readings WHERE ts>=? ORDER BY ts",(day,)).fetchall(); last=None
-    for r in rows:
-        if last and last[1]: runtime += max(0,r[0]-last[0])
-        last=(r[0],r[1])
-    if last and last[1]: runtime += max(0,time.time()-last[0])
-    ever_connected=bool(LIVE["last_seen"] or c.execute("SELECT 1 FROM readings LIMIT 1").fetchone())
-    c.close(); return {"latest":LIVE["reading"],"online":bool(LIVE["last_seen"] and age<20),"ever_connected":ever_connected,"last_seen_age_s":round(age,1) if age is not None else None,"mode":LIVE["mode"],"pump_on":LIVE["pump_on"],"pending":LIVE["pending"],"reason":LIVE["reason"],"rssi":LIVE["rssi"],"uptime_s":LIVE["uptime_s"],"fw":LIVE["fw"],"fault":LIVE["fault"],"unread_alerts":unread,"pump_runtime_today_s":round(runtime)}
+        payload, sig = base64.urlsafe_b64decode(value.encode()).rsplit(b".", 1)
+        if not hmac.compare_digest(sig, hmac.new(session_secret(), payload, hashlib.sha256).digest()): return None
+        user_id, expiry, _ = payload.decode().split(":", 2); return user_id if float(expiry) > time.time() else None
+    except Exception: return None
+async def require_user(request: Request) -> str:
+    user_id = session_user(request.cookies.get("agrosmart_session", ""))
+    if not user_id: raise HTTPException(401, "Login required")
+    return user_id
+def hash_key(key: str) -> str: return hashlib.sha256(key.encode()).hexdigest()
+def valid_device(device_id: str | None, key: str | None):
+    if not device_id or not key: raise HTTPException(401, "Device authentication required")
+    c = db(); row = c.execute("SELECT * FROM devices WHERE device_id=?", (device_id,)).fetchone()
+    if not row or not hmac.compare_digest(row["key_hash"], hash_key(key)): c.close(); raise HTTPException(401, "Invalid device credentials")
+    c.execute("UPDATE devices SET last_seen_at=? WHERE device_id=?", (time.time(), device_id)); c.commit(); c.close(); return row
+def cleanup(c) -> None:
+    cutoff = time.time() - cfg.TELEMETRY_RETENTION_DAYS * 86400; c.execute("DELETE FROM telemetry WHERE ts<?", (cutoff,)); c.execute("DELETE FROM events WHERE ts<?", (cutoff,))
 
-class Login(BaseModel): password: str
-class Control(BaseModel): mode: Literal["auto","manual"]; pump: Optional[bool]=None; minutes: int=Field(default=10,ge=1,le=30)
-class SettingModel(BaseModel):
-    soil_on_below:int=Field(ge=1,le=95); soil_off_above:int=Field(ge=5,le=100); max_run_s:int=Field(ge=10,le=1800); min_off_s:int=Field(ge=0,le=86400)
-    dry_raw:int=Field(ge=50,le=4090); wet_raw:int=Field(ge=50,le=4090); schedule:list[dict]=[]; alert_prefs:dict=DEFAULTS["alert_prefs"]
+class Login(BaseModel): id: str = Field(min_length=1, max_length=64); password: str = Field(min_length=1, max_length=200)
+class ChangePassword(BaseModel): currentPassword: str; newId: str = Field(min_length=1, max_length=64); newPassword: str = Field(min_length=8, max_length=200); confirmPassword: str
+class SettingsModel(BaseModel):
+    autoEnabled: bool = True; startBelowPct: int = Field(ge=0, le=100); stopAbovePct: int = Field(ge=0, le=100); maxRunSec: int = Field(gt=0); minOffSec: int = Field(gt=0); calibration: dict; windows: list[dict] = []; timezoneOffsetMin: int = 0
     @model_validator(mode="after")
-    def order(self):
-        if self.soil_on_below>=self.soil_off_above or self.dry_raw==self.wet_raw: raise ValueError("thresholds/calibration are invalid")
+    def validate_rules(self):
+        if self.stopAbovePct <= self.startBelowPct: raise ValueError("stopAbovePct must be greater than startBelowPct")
+        if any(w.get("start", "") >= w.get("end", "") for w in self.windows): raise ValueError("window start must be before end")
         return self
-class Sync(BaseModel):
-    soil_raw:int; soil_pct:float; temp_c:Optional[float]=None; humidity:Optional[float]=None; pump_on:bool; mode:str; rssi:Optional[int]=None; uptime_s:int=0; fw:str="-"; fault:Optional[str]=None; reason:str=""
+class Telemetry(BaseModel):
+    deviceId: str; raw: int; moisturePct: float = Field(ge=0, le=100); pumpOn: bool; mode: Literal["auto", "manual", "idle", "fault"]; rssi: int | None = None; uptimeSec: int = Field(ge=0); fw: str = Field(max_length=32)
+class Event(BaseModel):
+    deviceId: str; type: Literal["pump_start", "pump_stop", "max_run_stop", "min_off_block", "calibration", "boot", "error"]; reason: str = ""; ts: float | None = None; value: float | None = None
+class PairRequest(BaseModel): deviceId: str = Field(min_length=2, max_length=64); fw: str = Field(max_length=32)
+class Claim(BaseModel): code: str = Field(min_length=6, max_length=6); name: str = Field(min_length=1, max_length=80)
+class Ack(BaseModel): id: int
+class Manual(BaseModel): action: Literal["pump_on", "pump_off"]; durationSec: int = Field(default=10, ge=1, le=cfg.DEFAULT_MAX_RUN_SECONDS)
 
 @asynccontextmanager
-async def lifespan(app):
-    init_db(); task=asyncio.create_task(maintenance())
-    yield; task.cancel()
-async def maintenance():
-    while True:
-        await asyncio.sleep(60); status=current_status()
-        if LIVE["last_seen"] and not status["online"] and not LIVE.get("offline_alerted"):
-            alert("warning","device_offline","Device is offline"); LIVE["offline_alerted"]=True
-        if status["online"] and LIVE.get("offline_alerted"):
-            alert("info","device_back_online","Device is back online"); LIVE["offline_alerted"]=False
-        if int(time.time())%86400<65:
-            c=conn(); c.execute("DELETE FROM readings WHERE ts<?",(time.time()-2592000,)); c.execute("DELETE FROM alerts WHERE ts<?",(time.time()-7776000,)); c.commit(); c.close()
-
-app=FastAPI(title="AgroSmart",lifespan=lifespan)
-@app.post("/api/login")
-async def login(body:Login,response:Response):
-    now=time.time(); LOGIN_TRIES[:]=[x for x in LOGIN_TRIES if now-x<60]
-    if len(LOGIN_TRIES)>=5: raise HTTPException(429,"Too many attempts")
-    LOGIN_TRIES.append(now)
-    if not hmac.compare_digest(body.password,ADMIN_PASSWORD): raise HTTPException(401,"Incorrect password")
-    response.set_cookie("agrosmart_session",signed_cookie(),httponly=True,samesite="lax",max_age=604800,secure=False); return {"ok":True}
-@app.post("/api/logout")
-async def logout(response:Response): response.delete_cookie("agrosmart_session"); return {"ok":True}
-@app.get("/api/status")
-async def status(request:Request): await user(request); return current_status()
-@app.post("/api/device/sync")
-async def sync(body:Sync,x_device_token:Optional[str]=Header(None)):
-    device_ok(x_device_token); now=time.time(); previous=LIVE["pump_on"]; was_empty=LIVE["reading"] is None; LIVE.update({"reading":body.model_dump(),"last_seen":now,"pump_on":body.pump_on,"mode":body.mode,"reason":body.reason,"rssi":body.rssi,"uptime_s":body.uptime_s,"fw":body.fw,"fault":body.fault,"pending":False})
-    if round(now)%30<5 or was_empty:
-        c=conn(); c.execute("INSERT INTO readings(ts,soil_raw,soil_pct,temp_c,humidity,pump_on,rssi,fault,reason) VALUES(?,?,?,?,?,?,?,?,?)",(now,body.soil_raw,body.soil_pct,body.temp_c,body.humidity,int(body.pump_on),body.rssi,body.fault,body.reason)); c.commit(); c.close()
-    if previous!=body.pump_on: add_event("pump","Pump {}: {}".format("started" if body.pump_on else "stopped",body.reason)); alert("info","pump_started" if body.pump_on else "pump_stopped",body.reason)
-    s=settings(); prefs=s["alert_prefs"]
-    if body.fault: alert("critical","sensor_fault",body.fault)
-    if body.reason == "max run reached": alert("critical","pump_max_run","Pump safety stop: maximum run reached")
-    if body.soil_pct<s["soil_on_below"] and prefs.get("soil_dry",True): alert("warning","soil_dry",f"Soil is dry at {body.soil_pct:.0f}%")
-    if body.temp_c is not None and body.temp_c>prefs.get("temp_high",99): alert("warning","temperature_high",f"Temperature is {body.temp_c:.1f}°C")
-    if body.humidity is not None and body.humidity>prefs.get("humidity_high",99): alert("warning","humidity_high",f"Humidity is {body.humidity:.0f}%")
-    return desired()
+async def lifespan(app: FastAPI): init_db(); yield
+app = FastAPI(title="AgroSmart", lifespan=lifespan)
+@app.middleware("http")
+async def dashboard_auth(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in {"/api/health", "/api/auth/login", "/api/device/pair/request", "/api/device/pair/status"}:
+        if path.startswith("/api/device/"):
+            return await call_next(request)
+        if not session_user(request.cookies.get("agrosmart_session", "")):
+            return JSONResponse({"detail": "Login required"}, status_code=401)
+    if request.method == "GET" and path.endswith(("/", ".html")) and not path.endswith("login.html") and not session_user(request.cookies.get("agrosmart_session", "")):
+        return RedirectResponse("/login.html", status_code=303)
+    return await call_next(request)
+@app.get("/api/health")
+async def health(): return {"ok": True}
+@app.post("/api/auth/login")
+async def login(body: Login, request: Request, response: Response):
+    ip = request.client.host if request.client else "unknown"; now = time.time(); attempts = [x for x in LOGIN_TRIES.get(ip, []) if x > now - 600]
+    if len(attempts) >= 5: raise HTTPException(429, "Too many login attempts")
+    c = db(); user = c.execute("SELECT * FROM admin_user WHERE id=?", (body.id,)).fetchone(); c.close()
+    if not user or not password_ok(body.password, user["password_hash"]): LOGIN_TRIES[ip] = attempts + [now]; raise HTTPException(401, "Invalid credentials")
+    LOGIN_TRIES.pop(ip, None); response.set_cookie("agrosmart_session", make_session(user["id"]), max_age=cfg.SESSION_TTL_SECONDS, httponly=True, samesite="lax", secure=False); return {"ok": True, "id": user["id"]}
+@app.post("/api/auth/logout")
+async def logout(response: Response): response.delete_cookie("agrosmart_session"); return {"ok": True}
+@app.get("/api/auth/me")
+async def me(request: Request):
+    user_id = await require_user(request); c = db(); row = c.execute("SELECT is_default_password FROM admin_user WHERE id=?", (user_id,)).fetchone(); c.close(); return {"id": user_id, "defaultPassword": bool(row[0])}
+@app.post("/api/auth/change-password")
+async def change_password(body: ChangePassword, request: Request):
+    user_id = await require_user(request); c = db(); row = c.execute("SELECT password_hash FROM admin_user WHERE id=?", (user_id,)).fetchone()
+    if not row or not password_ok(body.currentPassword, row[0]): c.close(); raise HTTPException(401, "Current password is incorrect")
+    if body.newPassword != body.confirmPassword: c.close(); raise HTTPException(400, "Passwords do not match")
+    c.execute("UPDATE admin_user SET id=?,password_hash=?,is_default_password=0 WHERE id=?", (body.newId, password_hash(body.newPassword), user_id)); c.commit(); c.close(); return {"ok": True}
 @app.get("/api/settings")
-async def get_settings(request:Request):
-    await user(request); d=settings(); d["live_raw"]=(LIVE.get("reading") or {}).get("soil_raw"); return d
+async def get_settings(request: Request):
+    await require_user(request); d = owner_settings(); c = db(); last = c.execute("SELECT * FROM telemetry ORDER BY ts DESC LIMIT 1").fetchone(); c.close(); d["lastSeenAt"] = last["ts"] if last else None; d["currentMoisturePct"] = last["moisture_pct"] if last else None; d["pumpOn"] = bool(last["pump_on"]) if last else False; return d
 @app.put("/api/settings")
-async def put_settings(body:SettingModel,request:Request): await user(request); d=body.model_dump(); base=settings(); base.update(d); save_settings(base); return base
-@app.post("/api/control")
-async def control(body:Control,request:Request):
-    await user(request); d=settings(); d["mode"]=body.mode; d["manual_pump"]=bool(body.pump) if body.mode=="manual" else False; d["manual_until_epoch"]=int(time.time()+body.minutes*60) if d["manual_pump"] else 0; save_settings(d); LIVE["pending"]=True; return desired()
-@app.post("/api/calibrate")
-async def calibrate(body:dict,request:Request):
-    await user(request); point=body.get("point"); raw=(LIVE.get("reading") or {}).get("soil_raw");
-    if point not in ("dry","wet") or raw is None: raise HTTPException(400,"No current soil reading")
-    d=settings(); d[point+"_raw"]=int(raw); save_settings(d); return d
-def rows_for(rng):
-    seconds={"1h":3600,"24h":86400,"7d":604800,"30d":2592000}.get(rng,86400); c=conn(); rows=c.execute("SELECT * FROM readings WHERE ts>? ORDER BY ts",(time.time()-seconds,)).fetchall(); c.close()
-    step=max(1,(len(rows)+299)//300); return [dict(r) for r in rows[::step]]
+async def put_settings(body: SettingsModel, request: Request):
+    await require_user(request); d = body.model_dump(); d["version"] = owner_settings().get("version", 0) + 1; d["calibrateRequest"] = owner_settings().get("calibrateRequest"); save_settings(d); return d
+@app.post("/api/settings/calibration")
+async def calibration(body: dict, request: Request):
+    await require_user(request); point = body.get("point")
+    if point not in ("dry", "wet"): raise HTTPException(400, "point must be dry or wet")
+    d = owner_settings(); d["calibrateRequest"] = point; d["version"] += 1; save_settings(d); return d
+@app.post("/api/manual")
+async def manual(body: Manual, request: Request):
+    await require_user(request); c = db(); device = c.execute("SELECT device_id FROM devices ORDER BY paired_at LIMIT 1").fetchone()
+    if not device: c.close(); raise HTTPException(409, "No paired device")
+    cur = c.execute("INSERT INTO commands(device_id,action,duration_sec,created_at) VALUES(?,?,?,?)", (device[0], body.action, body.durationSec, time.time())); c.commit(); command_id = cur.lastrowid; c.close(); return {"id": command_id, "action": body.action, "durationSec": body.durationSec}
+@app.post("/api/device/pair/request")
+async def pair_request(body: PairRequest, request: Request):
+    ip = request.client.host if request.client else "unknown"; now = time.time(); key = ip + ":" + body.deviceId; attempts = [x for x in PAIR_TRIES.get(key, []) if x > now - 60]
+    if len(attempts) >= cfg.PAIRING_CODE_RATE_LIMIT: raise HTTPException(429, "Too many pairing requests")
+    PAIR_TRIES[key] = attempts + [now]; c = db(); active = c.execute("SELECT code,expires_at FROM pairing_requests WHERE device_id=? AND claimed=0 AND expires_at>?", (body.deviceId, now)).fetchone()
+    if active: c.close(); return {"code": active[0], "expiresIn": int(active[1] - now), "pollAfterSec": cfg.PAIRING_POLL_SECONDS}
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; code = "".join(secrets.choice(alphabet) for _ in range(6)); c.execute("INSERT INTO pairing_requests(code,device_id,fw,expires_at) VALUES(?,?,?,?)", (code, body.deviceId, body.fw, now + cfg.PAIRING_CODE_TTL_SECONDS)); c.commit(); c.close(); return {"code": code, "expiresIn": cfg.PAIRING_CODE_TTL_SECONDS, "pollAfterSec": cfg.PAIRING_POLL_SECONDS}
+@app.get("/api/device/pair/status")
+async def pair_status(deviceId: str):
+    c = db(); row = c.execute("SELECT * FROM pairing_requests WHERE device_id=? ORDER BY expires_at DESC LIMIT 1", (deviceId,)).fetchone()
+    if not row or (not row["claimed"] and row["expires_at"] <= time.time()): c.close(); return {"status": "expired"}
+    if not row["claimed"]: c.close(); return {"status": "pending"}
+    key = row["device_key"]; c.execute("UPDATE pairing_requests SET device_key=NULL WHERE code=?", (row["code"],)); c.commit(); c.close(); return {"status": "paired", "deviceKey": key}
+@app.post("/api/devices/claim")
+async def claim(body: Claim, request: Request):
+    owner = await require_user(request); now = time.time(); attempts = [x for x in CLAIM_TRIES.get(owner, []) if x > now - 60]
+    if len(attempts) >= cfg.CLAIM_RATE_LIMIT: raise HTTPException(429, "Too many claim attempts")
+    CLAIM_TRIES[owner] = attempts + [now]; c = db(); row = c.execute("SELECT * FROM pairing_requests WHERE code=?", (body.code.upper(),)).fetchone()
+    if not row or row["claimed"] or row["expires_at"] <= now: c.close(); raise HTTPException(400, "Invalid or expired pairing code")
+    key = secrets.token_urlsafe(32); c.execute("INSERT INTO devices(name,device_id,key_hash,paired_at,last_seen_at,fw,owner_id) VALUES(?,?,?,?,?,?,?)", (body.name, row["device_id"], hash_key(key), now, None, row["fw"], owner)); c.execute("UPDATE pairing_requests SET claimed=1,device_key=? WHERE code=?", (key, body.code.upper())); c.commit(); c.close(); return {"ok": True, "deviceId": row["device_id"]}
+@app.get("/api/devices")
+async def devices(request: Request):
+    await require_user(request); c = db(); rows = [dict(x) for x in c.execute("SELECT id,name,device_id AS deviceId,paired_at AS pairedAt,last_seen_at AS lastSeenAt,fw FROM devices ORDER BY paired_at")]; c.close(); return {"devices": rows}
+@app.patch("/api/devices/{device_id}")
+async def rename_device(device_id: str, body: dict, request: Request):
+    await require_user(request); name = str(body.get("name", "")).strip()
+    if not name: raise HTTPException(400, "name is required")
+    c = db(); c.execute("UPDATE devices SET name=? WHERE device_id=?", (name, device_id)); c.commit(); c.close(); return {"ok": True}
+@app.delete("/api/devices/{device_id}")
+async def remove_device(device_id: str, request: Request):
+    await require_user(request); c = db(); c.execute("DELETE FROM devices WHERE device_id=?", (device_id,)); c.commit(); c.close(); return {"ok": True}
+@app.get("/api/device/config")
+async def device_config(request: Request, x_device_id: Optional[str] = Header(None), x_device_key: Optional[str] = Header(None)):
+    valid_device(x_device_id, x_device_key); current = owner_settings(); requested = request.query_params.get("v")
+    if requested and int(requested) == current["version"]: return Response(status_code=304)
+    return {**current, "serverTime": int(time.time())}
+@app.post("/api/device/telemetry")
+async def telemetry(body: Telemetry, x_device_id: Optional[str] = Header(None), x_device_key: Optional[str] = Header(None)):
+    if body.deviceId != x_device_id: raise HTTPException(400, "deviceId does not match header")
+    valid_device(x_device_id, x_device_key); c = db(); c.execute("INSERT INTO telemetry VALUES(NULL,?,?,?,?,?,?,?,?,?)", (body.deviceId,time.time(),body.raw,body.moisturePct,int(body.pumpOn),body.mode,body.rssi,body.uptimeSec,body.fw)); cleanup(c); c.execute("UPDATE devices SET fw=?,last_seen_at=? WHERE device_id=?", (body.fw,time.time(),body.deviceId)); c.commit(); c.close(); return {"ok": True}
+@app.post("/api/device/event")
+async def event(body: Event, x_device_id: Optional[str] = Header(None), x_device_key: Optional[str] = Header(None)):
+    if body.deviceId != x_device_id: raise HTTPException(400, "deviceId does not match header")
+    valid_device(x_device_id, x_device_key); c = db(); c.execute("INSERT INTO events VALUES(NULL,?,?,?,?,?)", (body.deviceId,body.type,body.reason,body.ts or time.time(),body.value)); cleanup(c); c.commit(); c.close()
+    if body.type == "calibration" and body.value is not None:
+        d = owner_settings(); point = d.get("calibrateRequest")
+        if point in ("dry", "wet"): d["calibration"][point + "Raw"] = int(body.value); d["calibrateRequest"] = None; d["version"] += 1; save_settings(d)
+    return {"ok": True}
+@app.get("/api/device/command")
+async def command(x_device_id: Optional[str] = Header(None), x_device_key: Optional[str] = Header(None)):
+    valid_device(x_device_id, x_device_key); c = db(); row = c.execute("SELECT * FROM commands WHERE device_id=? AND acked_at IS NULL ORDER BY created_at LIMIT 1", (x_device_id,)).fetchone(); c.close()
+    if not row: return Response(status_code=204)
+    return {"id": row["id"], "action": row["action"], "durationSec": row["duration_sec"]}
+@app.post("/api/device/command/ack")
+async def command_ack(body: Ack, x_device_id: Optional[str] = Header(None), x_device_key: Optional[str] = Header(None)):
+    valid_device(x_device_id, x_device_key); c = db(); c.execute("UPDATE commands SET acked_at=? WHERE id=? AND device_id=?", (time.time(),body.id,x_device_id)); c.commit(); c.close(); return {"ok": True}
+@app.get("/api/status")
+async def status(request: Request):
+    await require_user(request); c = db(); row = c.execute("SELECT * FROM telemetry ORDER BY ts DESC LIMIT 1").fetchone(); c.close(); return {"latest": dict(row) if row else None, "online": bool(row and time.time() - row["ts"] < cfg.ONLINE_THRESHOLD_SECONDS), "last_seen_age_s": time.time() - row["ts"] if row else None, "pump_on": bool(row["pump_on"]) if row else False}
 @app.get("/api/history")
-async def history(request:Request,range:str="24h"): await user(request); return {"points":rows_for(range)}
-@app.get("/api/history.csv")
-async def history_csv(request:Request,range:str="24h"):
-    await user(request); out=io.StringIO(); w=csv.DictWriter(out,fieldnames=["ts","soil_raw","soil_pct","temp_c","humidity","pump_on","rssi","fault","reason"]); w.writeheader(); w.writerows(rows_for(range)); return StreamingResponse(iter([out.getvalue()]),media_type="text/csv",headers={"Content-Disposition":"attachment; filename=agrosmart-history.csv"})
-@app.get("/api/alerts")
-async def alerts(request:Request,limit:int=50):
-    await user(request); c=conn(); rows=[dict(x) for x in c.execute("SELECT * FROM alerts ORDER BY ts DESC LIMIT ?",(min(limit,100),))]; c.close(); return {"alerts":rows}
-@app.post("/api/alerts/read")
-async def read_alerts(request:Request): await user(request); c=conn(); c.execute("UPDATE alerts SET read=1"); c.commit(); c.close(); return {"ok":True}
+async def history(request: Request, range: str = "24h"):
+    await require_user(request); seconds = {"1h":3600,"24h":86400,"7d":604800,"30d":2592000}.get(range,86400); c = db(); rows = [dict(x) for x in c.execute("SELECT * FROM telemetry WHERE ts>? ORDER BY ts", (time.time()-seconds,))]; c.close(); return {"points": rows}
 @app.get("/api/events")
-async def events(request:Request): await user(request); c=conn(); rows=[dict(x) for x in c.execute("SELECT * FROM events ORDER BY ts DESC LIMIT 8")]; c.close(); return {"events":rows}
-app.mount("/",StaticFiles(directory=ROOT/"public",html=True),name="public")
+async def events(request: Request):
+    await require_user(request); c = db(); rows = [dict(x) for x in c.execute("SELECT * FROM events ORDER BY ts DESC LIMIT 50")]; c.close(); return {"events": rows}
+app.mount("/", StaticFiles(directory=ROOT / "public", html=True), name="public")
