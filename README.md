@@ -28,7 +28,48 @@ python -m pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-Open `http://localhost:8000` and log in with `ADMIN_PASSWORD` (default `admin123`). Set `ADMIN_PASSWORD`, `SESSION_SECRET`, `DEVICE_TOKEN`, and optionally `TZ=Asia/Kolkata` before production. Change all three defaults.
+Open `http://localhost:8000` and log in with `ADMIN_PASSWORD` (default `admin123`). Set the admin password before production. Docker automatically generates the session secret and device token.
+
+## Deploy with Docker
+
+Docker Compose builds and runs the FastAPI server and static dashboard. SQLite data is kept in a named Docker volume so container updates do not erase it.
+
+```bash
+TZ='Asia/Kolkata' \
+docker compose up -d --build
+```
+
+By default, the admin password is `admin123`. The container automatically generates and persists a random session secret and device token in the Docker volume.
+
+To use a different admin password, set `ADMIN_PASSWORD` before running Compose.
+
+On PowerShell:
+
+```powershell
+$env:ADMIN_PASSWORD = 'your-password'
+$env:TZ = 'Asia/Kolkata'
+docker compose up -d --build
+```
+
+After startup, retrieve the generated ESP32 token with:
+
+```bash
+docker compose exec agrosmart cat /app/data/device_token
+```
+
+Open `http://localhost:8000`. Check the container with `docker compose ps` and view logs with `docker compose logs -f agrosmart`.
+
+To deploy without Compose:
+
+```bash
+docker build -t agrosmart:latest .
+docker run -d --name agrosmart --restart unless-stopped -p 8000:8000 \
+  -e TZ='Asia/Kolkata' \
+  -v agrosmart-data:/app/data \
+  agrosmart:latest
+```
+
+For production, change the default admin password by injecting `ADMIN_PASSWORD` from your hosting platform's secret manager. Never commit secrets to the repository.
 
 For Vercel, the server must have a publicly reachable URL. For a home/local server without one, expose it with a free tunnel such as Cloudflare Tunnel, then replace `SERVER_URL_PLACEHOLDER` in `vercel.json` with that URL and run `vercel --prod`. Vercel hosts only `/public`; it does not run Python.
 

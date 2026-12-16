@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = Path(__file__).resolve().parent / "agrosmart.db"
+DB_PATH = Path(os.getenv("AGROSMART_DB_PATH", Path(__file__).resolve().parent / "agrosmart.db"))
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "change-session-secret")
 DEVICE_TOKEN = os.getenv("DEVICE_TOKEN", "change-me")
