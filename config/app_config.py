@@ -1,10 +1,15 @@
-"""Committed, non-secret application defaults for AgroSmart."""
+"""Environment-driven application configuration."""
+import os
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = APP_ROOT / "data" / "agro.db"  # Local persistent SQLite database.
-DEFAULT_ADMIN_ID = "heli123"  # Seeded owner login ID.
-DEFAULT_ADMIN_PASSWORD = "heli123"  # Hashed once during first-run seeding.
+DB_PATH = Path(os.getenv("AGROSMART_DB_PATH", str(APP_ROOT / "data" / "agro.db")))
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or ""
+ADMIN_ID = os.getenv("AGROSMART_ADMIN_ID", "heli123")
+ADMIN_PASSWORD = os.getenv("AGROSMART_ADMIN_PASSWORD", "")
+SESSION_SECRET = os.getenv("AGROSMART_SESSION_SECRET", "")
+SQLITE_MIGRATION_PATH = Path(os.getenv("AGROSMART_SQLITE_MIGRATION_PATH", str(DB_PATH)))
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000")
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # Browser sessions remain valid for seven days.
 SESSION_SECRET_BYTES = 32  # Random session signing secret size.
 PAIRING_CODE_TTL_SECONDS = 600  # Pairing codes expire after ten minutes.
@@ -20,4 +25,7 @@ DEFAULT_MIN_OFF_SECONDS = 600  # Pump cooldown.
 DEFAULT_DRY_RAW = 3200  # HW-080 dry calibration fallback.
 DEFAULT_WET_RAW = 1400  # HW-080 wet calibration fallback.
 DEFAULT_TIMEZONE_OFFSET_MIN = 330  # Asia/Kolkata fallback offset.
-DEFAULT_SERVER_BASE_URL = "https://agro-smart-dashboard.vercel.app"  # Firmware URL default.
+DEFAULT_SERVER_BASE_URL = PUBLIC_BASE_URL
+
+def hosted_database_required() -> bool:
+    return bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV") or os.getenv("REQUIRE_POSTGRES"))

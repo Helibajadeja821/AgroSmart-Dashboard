@@ -1,5 +1,5 @@
 """AgroSmart local-first irrigation API."""
-import base64, hashlib, hmac, json, logging, secrets, sqlite3, time
+import base64, hashlib, hmac, json, logging, secrets, time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, Literal
@@ -8,9 +8,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, model_validator
 from config import app_config as cfg
+from server import db as database
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = cfg.DB_PATH
 LOGIN_TRIES: dict[str, list[float]] = {}
 PAIR_TRIES: dict[str, list[float]] = {}
 CLAIM_TRIES: dict[str, list[float]] = {}
@@ -18,8 +18,7 @@ logging.basicConfig(level=logging.INFO)
 DEFAULT_SETTINGS = {"version": 1, "autoEnabled": True, "startBelowPct": cfg.DEFAULT_START_BELOW_PCT, "stopAbovePct": cfg.DEFAULT_STOP_ABOVE_PCT, "maxRunSec": cfg.DEFAULT_MAX_RUN_SECONDS, "minOffSec": cfg.DEFAULT_MIN_OFF_SECONDS, "calibration": {"dryRaw": cfg.DEFAULT_DRY_RAW, "wetRaw": cfg.DEFAULT_WET_RAW}, "calibrateRequest": None, "windows": [], "timezoneOffsetMin": cfg.DEFAULT_TIMEZONE_OFFSET_MIN}
 
 def db():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(DB_PATH, timeout=10); c.row_factory = sqlite3.Row; c.execute("PRAGMA journal_mode=WAL"); return c
+    return database.connect()
 def password_hash(value: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16); digest = hashlib.scrypt(value.encode(), salt=salt, n=2**14, r=8, p=1)
     return "scrypt$" + base64.urlsafe_b64encode(salt).decode() + "$" + base64.urlsafe_b64encode(digest).decode()
@@ -29,11 +28,16 @@ def password_ok(value: str, encoded: str) -> bool:
         return hmac.compare_digest(actual, base64.urlsafe_b64decode(digest.encode()))
     except (ValueError, TypeError): return False
 def secret_setting(c, key: str, size: int = 32) -> str:
+    if key == "sessionSecret" and cfg.SESSION_SECRET:
+        return cfg.SESSION_SECRET
     row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     if row: return row[0]
     value = secrets.token_urlsafe(size); c.execute("INSERT INTO settings(key,value) VALUES(?,?)", (key, value)); return value
 def init_db() -> None:
-    c = db(); c.executescript("""
+    if cfg.hosted_database_required() and not database.using_postgres():
+        raise RuntimeError("Vercel requires DATABASE_URL to be configured for durable PostgreSQL storage")
+    c = db()
+    schema = database.POSTGRES_SCHEMA if database.using_postgres() else ["""
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS admin_user (id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, is_default_password INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL, device_id TEXT UNIQUE NOT NULL, key_hash TEXT NOT NULL, paired_at REAL NOT NULL, last_seen_at REAL, fw TEXT, owner_id TEXT NOT NULL);
@@ -42,15 +46,22 @@ def init_db() -> None:
     CREATE TABLE IF NOT EXISTS telemetry (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, ts REAL NOT NULL, raw INTEGER NOT NULL, moisture_pct REAL NOT NULL, pump_on INTEGER NOT NULL, mode TEXT NOT NULL, rssi INTEGER, uptime_sec INTEGER, fw TEXT);
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, type TEXT NOT NULL, reason TEXT, ts REAL NOT NULL, value REAL);
     CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, action TEXT NOT NULL, duration_sec INTEGER NOT NULL, created_at REAL NOT NULL, acked_at REAL);
-    """); secret_setting(c, "sessionSecret")
-    if not c.execute("SELECT 1 FROM admin_user LIMIT 1").fetchone(): c.execute("INSERT INTO admin_user VALUES(?,?,1)", (cfg.DEFAULT_ADMIN_ID, password_hash(cfg.DEFAULT_ADMIN_PASSWORD)))
-    if not c.execute("SELECT 1 FROM settings_data WHERE owner_id=?", (cfg.DEFAULT_ADMIN_ID,)).fetchone(): c.execute("INSERT INTO settings_data VALUES(?,?)", (cfg.DEFAULT_ADMIN_ID, json.dumps(DEFAULT_SETTINGS)))
+    """]
+    c.executescript("\n".join(schema)); database.migrate_sqlite_to_postgres(c); secret_setting(c, "sessionSecret")
+    if not c.execute("SELECT 1 FROM admin_user LIMIT 1").fetchone():
+        bootstrap_password = cfg.ADMIN_PASSWORD or secrets.token_urlsafe(12)
+        if not cfg.ADMIN_PASSWORD:
+            logging.warning("Generated AgroSmart admin password for %s: %s", cfg.ADMIN_ID, bootstrap_password)
+        c.execute("INSERT INTO admin_user VALUES(?,?,?)", (cfg.ADMIN_ID, password_hash(bootstrap_password), int(not bool(cfg.ADMIN_PASSWORD))))
+    if not c.execute("SELECT 1 FROM settings_data WHERE owner_id=?", (cfg.ADMIN_ID,)).fetchone(): c.execute("INSERT INTO settings_data VALUES(?,?)", (cfg.ADMIN_ID, json.dumps(DEFAULT_SETTINGS)))
     c.commit(); c.close()
 def owner_settings() -> dict:
-    c = db(); row = c.execute("SELECT data FROM settings_data WHERE owner_id=?", (cfg.DEFAULT_ADMIN_ID,)).fetchone(); c.close(); return json.loads(row[0])
+    c = db(); row = c.execute("SELECT data FROM settings_data WHERE owner_id=?", (cfg.ADMIN_ID,)).fetchone(); c.close(); return json.loads(row[0])
 def save_settings(data: dict) -> None:
-    c = db(); c.execute("UPDATE settings_data SET data=? WHERE owner_id=?", (json.dumps(data), cfg.DEFAULT_ADMIN_ID)); c.commit(); c.close()
+    c = db(); c.execute("UPDATE settings_data SET data=? WHERE owner_id=?", (json.dumps(data), cfg.ADMIN_ID)); c.commit(); c.close()
 def session_secret() -> bytes:
+    if cfg.SESSION_SECRET:
+        return cfg.SESSION_SECRET.encode()
     c = db(); value = secret_setting(c, "sessionSecret"); c.commit(); c.close(); return value.encode()
 def make_session(user_id: str) -> str:
     payload = f"{user_id}:{int(time.time()) + cfg.SESSION_TTL_SECONDS}:{secrets.token_urlsafe(8)}".encode(); sig = hmac.new(session_secret(), payload, hashlib.sha256).digest(); return base64.urlsafe_b64encode(payload + b"." + sig).decode()
@@ -140,7 +151,7 @@ async def calibration(body: dict, request: Request):
 async def manual(body: Manual, request: Request):
     await require_user(request); c = db(); device = c.execute("SELECT device_id FROM devices ORDER BY paired_at LIMIT 1").fetchone()
     if not device: c.close(); raise HTTPException(409, "No paired device")
-    cur = c.execute("INSERT INTO commands(device_id,action,duration_sec,created_at) VALUES(?,?,?,?)", (device[0], body.action, body.durationSec, time.time())); c.commit(); command_id = cur.lastrowid; c.close(); return {"id": command_id, "action": body.action, "durationSec": body.durationSec}
+    row = c.execute("INSERT INTO commands(device_id,action,duration_sec,created_at) VALUES(?,?,?,?) RETURNING id", (device[0], body.action, body.durationSec, time.time())).fetchone(); c.commit(); command_id = row["id"]; c.close(); return {"id": command_id, "action": body.action, "durationSec": body.durationSec}
 @app.post("/api/device/pair/request")
 async def pair_request(body: PairRequest, request: Request):
     ip = request.client.host if request.client else "unknown"; now = time.time(); key = ip + ":" + body.deviceId; attempts = [x for x in PAIR_TRIES.get(key, []) if x > now - 60]
