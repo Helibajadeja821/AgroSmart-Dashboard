@@ -101,6 +101,8 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .banner{background:#f6eadf;color:#71452f;border-color:#e7d2c0}
 .toast{background:var(--brand-900);border-radius:8px}
 .value-updated{animation:value-updated 280ms var(--ease)}
+@property --value{syntax:'<percentage>';inherits:false;initial-value:0%}
+.gauge{transition:--value 450ms var(--ease)}
 @keyframes value-updated{0%{opacity:.55;transform:translateY(2px)}100%{opacity:1;transform:none}}
 @media(min-width:800px){.main{margin-left:248px}.topbar{padding-bottom:20px}}
 @media(max-width:799px){.main{padding:20px 24px 48px}.cards .card:first-child{grid-column:span 2}.page-header h1{font-size:30px}}

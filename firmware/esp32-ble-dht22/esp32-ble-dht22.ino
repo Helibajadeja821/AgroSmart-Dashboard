@@ -45,7 +45,7 @@ static const char* CONTROL_UUID = "7b7a0003-5a11-4f2b-9c90-7a6a4f6d1001";
 
 BLECharacteristic* telemetry;
 DHT dht(DHT_PIN, DHT_TYPE);
-bool connected = false;
+volatile bool connected = false;
 bool relayOn = false;
 float temperatureC = NAN;
 float humidityPct = NAN;

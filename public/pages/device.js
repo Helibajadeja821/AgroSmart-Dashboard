@@ -59,5 +59,6 @@ q('#closeDialog').onclick = () => dialog.close();
 bleButton.onclick = connect;
 q('#blePumpOn').onclick = () => setBlePump(true).then(() => toast('LED/relay turned on')).catch(error => toast(error.message));
 q('#blePumpOff').onclick = () => setBlePump(false).then(() => toast('LED/relay turned off')).catch(error => toast(error.message));
-onBleTelemetry(render);
 render({ connected: false });
+const unsubscribeBle = onBleTelemetry(render);
+window.addEventListener('agro:before-navigate', unsubscribeBle, { once: true });

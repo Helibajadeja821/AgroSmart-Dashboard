@@ -2,6 +2,8 @@ import { api, chart, startPolling, toast } from '/assets/app.js';
 import { bleSnapshot, onBleTelemetry, setBlePump } from '/assets/ble.js';
 
 const q = selector => document.querySelector(selector);
+let lastMoisture = null;
+let manualDuration = 10;
 
 function renderBle(payload = {}) {
   const connected = Boolean(payload.deviceId && payload.connected);
@@ -16,11 +18,12 @@ function renderBle(payload = {}) {
   q('#temp').textContent = payload.tempC == null ? '—' : Number(payload.tempC).toFixed(1);
   q('#humidity').textContent = payload.humidityPct == null ? '—' : Number(payload.humidityPct).toFixed(0);
   q('#mode').textContent = payload.pumpOn ? 'PUMP ON' : 'BLE';
-  ['#soil', '#temp', '#humidity'].forEach(selector => {
+  if (lastMoisture !== moisture) ['#soil', '#temp', '#humidity'].forEach(selector => {
     const element = q(selector);
     element.classList.remove('value-updated');
     requestAnimationFrame(() => element.classList.add('value-updated'));
   });
+  lastMoisture = moisture;
 }
 
 async function load() {
@@ -50,12 +53,16 @@ async function load() {
 async function pumpCommand(on) {
   try {
     if (bleSnapshot()?.connected) await setBlePump(on);
-    else await api('/manual', { method: 'POST', body: JSON.stringify({ action: on ? 'pump_on' : 'pump_off', durationSec: 10 }) });
+    else await api('/manual', { method: 'POST', body: JSON.stringify({ action: on ? 'pump_on' : 'pump_off', durationSec: manualDuration }) });
     toast(on ? 'Pump command sent over BLE' : 'Pump stopped over BLE');
   } catch (error) { toast(error.message); }
 }
 
 q('#pump').onclick = () => pumpCommand(true);
 q('#stop').onclick = () => pumpCommand(false);
-onBleTelemetry(renderBle);
-startPolling(load);
+const stopPolling = startPolling(load);
+q('#auto').onclick = () => { q('#manualPanel').hidden = true; q('#mode').textContent = 'AUTO'; };
+q('#manual').onclick = () => { q('#manualPanel').hidden = false; q('#mode').textContent = 'MANUAL'; };
+document.querySelectorAll('[data-min]').forEach(button => button.onclick = () => { manualDuration = Number(button.dataset.min) * 60; q('#command').textContent = `Manual run: ${button.dataset.min} minutes`; });
+const unsubscribeBle = onBleTelemetry(renderBle);
+window.addEventListener('agro:before-navigate', () => { stopPolling(); unsubscribeBle(); }, { once: true });
