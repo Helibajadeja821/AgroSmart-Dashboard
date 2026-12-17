@@ -12,4 +12,4 @@
 
 Troubleshooting: hold BOOT for five seconds at power-up to clear WiFi/key storage; restart the ESP32 if the pairing code expires; check WiFi, `SERVER_BASE_URL`, and logs when offline; invert `RELAY_ACTIVE_LOW` if the relay logic is reversed; recalibrate if moisture sticks at 0/100; run `npm run reset-admin` is not applicable to this Python build, so reset the owner row with the project’s database tool before deployment.
 
-Vercel serverless has no persistent disk, so SQLite will not persist there. Use Docker on a VPS or Raspberry Pi. If Vercel is required, use a hosted database connection configured by the platform, which is not implemented here.
+Vercel uses an internal SQLite database under `/tmp` when no `DATABASE_URL` is configured. It requires no external database or admin password, but history can reset after a cold start. Use Docker with the local `data/` folder for durable history.

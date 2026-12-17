@@ -34,8 +34,6 @@ def secret_setting(c, key: str, size: int = 32) -> str:
     if row: return row[0]
     value = secrets.token_urlsafe(size); c.execute("INSERT INTO settings(key,value) VALUES(?,?)", (key, value)); return value
 def init_db() -> None:
-    if cfg.hosted_database_required() and not database.using_postgres():
-        raise RuntimeError("Vercel requires DATABASE_URL to be configured for durable PostgreSQL storage")
     c = db()
     schema = database.POSTGRES_SCHEMA if database.using_postgres() else ["""
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -48,7 +46,7 @@ def init_db() -> None:
     CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, action TEXT NOT NULL, duration_sec INTEGER NOT NULL, created_at REAL NOT NULL, acked_at REAL);
     """]
     c.executescript("\n".join(schema)); database.migrate_sqlite_to_postgres(c); secret_setting(c, "sessionSecret")
-    if not c.execute("SELECT 1 FROM admin_user LIMIT 1").fetchone():
+    if cfg.AUTH_REQUIRED and not c.execute("SELECT 1 FROM admin_user LIMIT 1").fetchone():
         bootstrap_password = cfg.ADMIN_PASSWORD or secrets.token_urlsafe(12)
         if not cfg.ADMIN_PASSWORD:
             logging.warning("Generated AgroSmart admin password for %s: %s", cfg.ADMIN_ID, bootstrap_password)
@@ -72,6 +70,8 @@ def session_user(value: str) -> str | None:
         user_id, expiry, _ = payload.decode().split(":", 2); return user_id if float(expiry) > time.time() else None
     except Exception: return None
 async def require_user(request: Request) -> str:
+    if not cfg.AUTH_REQUIRED:
+        return cfg.ADMIN_ID
     user_id = session_user(request.cookies.get("agrosmart_session", ""))
     if not user_id: raise HTTPException(401, "Login required")
     return user_id
@@ -108,6 +108,8 @@ app = FastAPI(title="AgroSmart", lifespan=lifespan)
 @app.middleware("http")
 async def dashboard_auth(request: Request, call_next):
     path = request.url.path
+    if not cfg.AUTH_REQUIRED:
+        return await call_next(request)
     if path.startswith("/api/") and path not in {"/api/health", "/api/auth/login", "/api/device/pair/request", "/api/device/pair/status"}:
         if path.startswith("/api/device/"):
             return await call_next(request)
@@ -129,6 +131,7 @@ async def login(body: Login, request: Request, response: Response):
 async def logout(response: Response): response.delete_cookie("agrosmart_session"); return {"ok": True}
 @app.get("/api/auth/me")
 async def me(request: Request):
+    if not cfg.AUTH_REQUIRED: return {"id": cfg.ADMIN_ID, "defaultPassword": False}
     user_id = await require_user(request); c = db(); row = c.execute("SELECT is_default_password FROM admin_user WHERE id=?", (user_id,)).fetchone(); c.close(); return {"id": user_id, "defaultPassword": bool(row[0])}
 @app.post("/api/auth/change-password")
 async def change_password(body: ChangePassword, request: Request):

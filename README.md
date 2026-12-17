@@ -12,7 +12,7 @@ Open `http://localhost:8000` and sign in with `heli123` / `heli123`. Change the 
 
 See [docs/SETUP.md](docs/SETUP.md) for Arduino IDE flashing, wiring, pairing, calibration, backup, and troubleshooting. The API contract is in [docs/DEVICE_API.md](docs/DEVICE_API.md).
 
-Vercel serverless has no persistent disk, so SQLite will not persist there. Docker on a VPS or Raspberry Pi is recommended. A hosted database connection would be required for Vercel and is not implemented.
+Vercel uses an internal SQLite database under `/tmp` when no `DATABASE_URL` is configured. It works without an external database or admin password, but Vercel may clear the database on a cold start. Use Docker with the local `data/` folder when durable history is required.
 
 ## Development
 
