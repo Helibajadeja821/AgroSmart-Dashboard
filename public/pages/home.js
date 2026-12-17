@@ -4,16 +4,23 @@ import { bleSnapshot, onBleTelemetry, resumeBle, setBlePump } from '/assets/ble.
 const q = selector => document.querySelector(selector);
 
 function renderBle(payload = {}) {
-  if (!payload.deviceId || payload.connected === false) return;
+  const connected = Boolean(payload.deviceId && payload.connected);
+  q('#online').textContent = connected ? 'BLE connected' : 'BLE disconnected';
+  q('#offline').hidden = connected;
+  q('.status .dot')?.classList.toggle('off', !connected);
+  if (!connected) return;
   const moisture = Number(payload.moisturePct);
-  q('#online').textContent = 'BLE connected';
-  q('#offline').hidden = true;
   q('#soil').textContent = Number.isFinite(moisture) ? `${Math.round(moisture)}%` : '—';
   q('#gauge').style.setProperty('--value', `${Number.isFinite(moisture) ? moisture : 0}%`);
   q('#soilLabel').textContent = moisture < 35 ? 'Dry' : moisture >= 60 ? 'Wet' : 'Good';
   q('#temp').textContent = payload.tempC == null ? '—' : Number(payload.tempC).toFixed(1);
   q('#humidity').textContent = payload.humidityPct == null ? '—' : Number(payload.humidityPct).toFixed(0);
   q('#mode').textContent = payload.pumpOn ? 'PUMP ON' : 'BLE';
+  ['#soil', '#temp', '#humidity'].forEach(selector => {
+    const element = q(selector);
+    element.classList.remove('value-updated');
+    requestAnimationFrame(() => element.classList.add('value-updated'));
+  });
 }
 
 async function load() {
@@ -25,6 +32,7 @@ async function load() {
     const [status, history, events, settings] = await Promise.all([api('/status'), api('/history?range=1h'), api('/events'), api('/settings')]);
     q('#online').textContent = status.online ? 'Online' : 'Offline';
     q('#offline').hidden = status.online;
+    q('.status .dot')?.classList.toggle('off', !status.online);
     const latest = status.latest;
     q('#soil').textContent = latest ? `${Math.round(latest.moisture_pct)}%` : '—';
     q('#gauge').style.setProperty('--value', `${latest?.moisture_pct || 0}%`);

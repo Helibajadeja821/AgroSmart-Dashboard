@@ -1,11 +1,12 @@
 # Direct ESP32 BLE connection
 
-The bench firmware in `firmware/esp32s3-pot-test/esp32s3-pot-test.ino` connects directly to the browser over Bluetooth Low Energy. It does not use Wi-Fi, HTTPS, a server URL, pairing codes, or device keys.
+The firmware in `firmware/esp32-ble-dht22/esp32-ble-dht22.ino` connects directly to the browser over Bluetooth Low Energy. It does not use Wi-Fi, HTTPS, a server URL, pairing codes, or device keys.
 
 ## Hardware
 
 - XIAO ESP32-S3: HW-080 AO GPIO1/A0, DHT22 GPIO3/D2, relay/LED GPIO2/D1
 - Classic ESP32 Dev Module: HW-080 AO GPIO34, DHT22 GPIO4, relay IN GPIO26
+- Classic ESP32 Dev Module status LEDs: power LED GPIO23 (steady on), BLE LED GPIO22 (blinks while disconnected and stays on after BLE connects). Use a resistor in series with each LED.
 - HW-080 and DHT22 VCC to 3.3V, with all grounds connected
 - Power the relay module as specified; never drive a pump directly from an ESP32 pin
 

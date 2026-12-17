@@ -2,7 +2,6 @@ __pycache__/
 *.py[cod]
 .venv/
 data/
-firmware/esp32-irrigation/include/config.h
 *.db
 *.log
 .env
