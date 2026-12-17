@@ -1,5 +1,5 @@
 import { api, chart, startPolling, toast } from '/assets/app.js';
-import { bleSnapshot, onBleTelemetry, resumeBle, setBlePump } from '/assets/ble.js';
+import { bleSnapshot, onBleTelemetry, setBlePump } from '/assets/ble.js';
 
 const q = selector => document.querySelector(selector);
 
@@ -58,5 +58,4 @@ async function pumpCommand(on) {
 q('#pump').onclick = () => pumpCommand(true);
 q('#stop').onclick = () => pumpCommand(false);
 onBleTelemetry(renderBle);
-resumeBle().then(renderBle).catch(() => {});
 startPolling(load);

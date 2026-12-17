@@ -6,6 +6,7 @@ let device = null;
 let telemetryCharacteristic = null;
 let controlCharacteristic = null;
 let latest = null;
+let attachPromise = null;
 const listeners = new Set();
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -16,30 +17,40 @@ export function bleSnapshot() { return latest || JSON.parse(localStorage.getItem
 function publish(payload) { latest = payload; localStorage.setItem('agrosmart.ble.telemetry', JSON.stringify(payload)); listeners.forEach(listener => listener(payload)); }
 function onTelemetry(event) { try { publish({ ...JSON.parse(decoder.decode(event.target.value)), connected: true }); } catch { /* Wait for the next sample. */ } }
 async function attach(selected) {
+  if (device === selected && selected.gatt?.connected && telemetryCharacteristic && controlCharacteristic) return device;
+  if (attachPromise) return attachPromise;
   device = selected;
-  device.addEventListener('gattserverdisconnected', () => { telemetryCharacteristic = null; controlCharacteristic = null; publish({ ...(bleSnapshot() || {}), connected: false }); });
-  const server = await device.gatt.connect();
-  const service = await server.getPrimaryService(SERVICE_UUID);
-  telemetryCharacteristic = await service.getCharacteristic(TELEMETRY_UUID);
-  controlCharacteristic = await service.getCharacteristic(CONTROL_UUID);
-  await telemetryCharacteristic.startNotifications();
-  telemetryCharacteristic.addEventListener('characteristicvaluechanged', onTelemetry);
-  const current = await telemetryCharacteristic.readValue().catch(() => null);
-  if (current) onTelemetry({ target: { value: current } });
-  localStorage.setItem(DEVICE_KEY, device.id || device.name || 'agrosmart-esp32');
-  return device;
+  device.addEventListener('gattserverdisconnected', () => {
+    telemetryCharacteristic = null;
+    controlCharacteristic = null;
+    publish({ ...(bleSnapshot() || {}), connected: false });
+  }, { once: false });
+  attachPromise = (async () => {
+    const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    telemetryCharacteristic = await service.getCharacteristic(TELEMETRY_UUID);
+    controlCharacteristic = await service.getCharacteristic(CONTROL_UUID);
+    await telemetryCharacteristic.startNotifications();
+    telemetryCharacteristic.addEventListener('characteristicvaluechanged', onTelemetry);
+    const current = await telemetryCharacteristic.readValue().catch(() => null);
+    if (current) onTelemetry({ target: { value: current } });
+    localStorage.setItem(DEVICE_KEY, device.id || device.name || 'agrosmart-esp32');
+    return device;
+  })();
+  try { return await attachPromise; } finally { attachPromise = null; }
 }
 export async function connectBle() {
   if (!bleSupported()) throw new Error('Web Bluetooth is not supported in this browser');
   const selected = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }], optionalServices: [SERVICE_UUID] });
+  localStorage.setItem('agrosmart.ble.autoResume', 'true');
   return attach(selected);
 }
 export async function resumeBle() {
-  if (!bleSupported() || !navigator.bluetooth.getDevices) return null;
+  if (localStorage.getItem('agrosmart.ble.autoResume') === 'false' || !bleSupported() || !navigator.bluetooth.getDevices) return null;
   const saved = localStorage.getItem(DEVICE_KEY);
   const devices = await navigator.bluetooth.getDevices();
   const selected = devices.find(item => item.id === saved) || devices[0];
   return selected ? attach(selected) : null;
 }
-export async function disconnectBle() { if (device?.gatt?.connected) device.gatt.disconnect(); telemetryCharacteristic = null; controlCharacteristic = null; publish({ ...(bleSnapshot() || {}), connected: false }); }
+export async function disconnectBle() { localStorage.setItem('agrosmart.ble.autoResume', 'false'); if (device?.gatt?.connected) device.gatt.disconnect(); telemetryCharacteristic = null; controlCharacteristic = null; publish({ ...(bleSnapshot() || {}), connected: false }); }
 export async function setBlePump(on) { if (!controlCharacteristic) throw new Error('Connect the ESP32 over Bluetooth first'); await controlCharacteristic.writeValue(encoder.encode(JSON.stringify({ pump: Boolean(on) }))); }
